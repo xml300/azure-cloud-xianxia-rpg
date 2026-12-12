@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Azure Cloud: Path of the Immortal — 3D Xianxia Sandbox RPG</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%23182023'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' font-size='38' fill='%23e5bc69'>青</text></svg>" />
+  <meta name="description" content="Explore a cel-shaded 3D Xianxia open sandbox world, master sword arts and Qi spells, ride your flying sword, gather spirit herbs, and endure Heavenly Tribulations." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Inter:wght@400;500;600&family=Noto+Serif+SC:wght@500;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Damage & Floating Combat Text Layer -->
+    <div id="floating-text-layer" aria-hidden="true"></div>
+
+    <!-- Main HUD -->
+    <div id="hud" class="hud hidden">
+      <!-- Top Left: Cultivator Status -->
+      <section class="panel status-panel" aria-label="Cultivator Status">
+        <div class="realm-row">
+          <div class="realm-seal" id="realm-seal">气</div>
+          <div class="realm-meta">
+            <div class="realm-title-line">
+              <span class="realm-name" id="realm-name">Qi Condensation</span>
+              <span class="realm-stage" id="realm-stage">Early</span>
+            </div>
+            <div class="realm-sub" id="realm-sub">炼气期 · Mortal Foundation</div>
+          </div>
+        </div>
+
+        <div class="bars-stack">
+          <div class="bar-group">
+            <div class="bar-label">
+              <span>Vitality</span>
+              <span id="hp-text">120 / 120</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill hp-fill" id="hp-bar" style="width: 100%"></div>
+              <div class="bar-shield" id="shield-bar" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <div class="bar-group">
+            <div class="bar-label">
+              <span>Spirit Qi</span>
+              <span id="qi-text">100 / 100</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill qi-fill" id="qi-bar" style="width: 100%"></div>
+            </div>
+          </div>
+
+          <div class="bar-group">
+            <div class="bar-label">
+              <span>Cultivation</span>
+              <span id="cult-text">0 / 100</span>
+            </div>
+            <div class="bar-track">
+              <div class="bar-fill cult-fill" id="cult-bar" style="width: 0%"></div>
+            </div>
+          </div>
+        </div>
+
+        <button id="breakthrough-btn" class="breakthrough-btn hidden" type="button">
+          <span class="bt-kanji">破</span>
+          <span>Breakthrough <kbd>T</kbd></span>
+        </button>
+
+        <div class="stance-badges" id="stance-badges">
+          <span class="stance-chip" id="chip-flight">Sword Flight: Grounded</span>
+          <span class="stance-chip active" id="chip-dao">Azure Sword Dao</span>
+          <span class="stance-chip" id="chip-stones">25 Stones</span>
+          <span class="stance-chip hidden" id="chip-meditate">Meditating · Qi ×1</span>
+          <span class="stance-chip hidden" id="chip-buff">Pill Buff</span>
+          <span class="stance-chip hidden" id="chip-tribulation">Heavenly Tribulation</span>
+        </div>
+      </section>
+
+      <!-- Top Center: Boss Bar & Tribulation / World Banner -->
+      <div class="top-center-stack">
+        <div id="world-banner" class="world-banner hidden">
+          <div class="banner-cn" id="banner-cn">青云峰</div>
+          <div class="banner-en" id="banner-en">Jade Mist Peak</div>
+        </div>
+
+        <div id="boss-hud" class="panel boss-hud hidden">
+          <div class="boss-header">
+            <span id="boss-name">Ancient Sword Remnant</span>
+            <span id="boss-realm">Golden Core Guardian</span>
+          </div>
+          <div class="bar-track boss-track">
+            <div class="bar-fill boss-fill" id="boss-hp-bar" style="width: 100%"></div>
+          </div>
+        </div>
+
+        <div id="tribulation-hud" class="panel tribulation-hud hidden">
+          <div class="trib-title">Heavenly Tribulation · 渡劫</div>
+          <div class="trib-sub" id="trib-sub">Endure 3 lightning strikes to ascend</div>
+          <div class="bar-track">
+            <div class="bar-fill trib-fill" id="trib-bar" style="width: 0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top Right: Minimap & Biome + Quick Controls -->
+      <aside class="top-right-stack">
+        <div class="panel minimap-panel">
+          <div class="minimap-header">
+            <span id="biome-label">Jade Mist Peak</span>
+            <span id="qi-density-label" class="qi-density">Qi ×1.5</span>
+          </div>
+          <canvas id="minimap-canvas" width="164" height="164"></canvas>
+          <div class="minimap-legend">
+            <span><i class="dot dot-sect"></i>Sect</span>
+            <span><i class="dot dot-herb"></i>Herb</span>
+            <span><i class="dot dot-enemy"></i>Foe</span>
+            <span><i class="dot dot-portal"></i>Realm</span>
+          </div>
+        </div>
+        <div class="quick-actions">
+          <button id="btn-pouch" class="icon-btn" type="button" title="Cultivation, Daos & Alchemy (B)">Dao &amp; Pouch <kbd>B</kbd></button>
+          <button id="btn-audio" class="icon-btn" type="button" title="Toggle Sound (M)">Sound</button>
+          <button id="btn-help" class="icon-btn" type="button" title="Controls (H)">Guide <kbd>H</kbd></button>
+        </div>
+        <div id="perf-readout" class="perf-readout" aria-hidden="true">60 FPS · 0 calls</div>
+      </aside>
+
+      <!-- Center-Bottom Interaction Prompt -->
+      <div id="interact-prompt" class="interact-prompt hidden">
+        <kbd>E</kbd> <span id="interact-text">Harvest Jade Dew Grass</span>
+      </div>
+
+      <!-- Center Crosshair (subtle when camera locked) -->
+      <div id="reticle" class="reticle hidden" aria-hidden="true"></div>
+
+      <!-- Event Log (Bottom Left) -->
+      <div id="event-log" class="event-log" aria-live="polite"></div>
+
+      <!-- Bottom Center: Combat & Cultivation Action Bar -->
+      <nav class="action-bar" aria-label="Martial Arts and Skills">
+        <button class="skill-slot" id="slot-lmb" data-skill="basic" type="button" title="Azure Sword Combo (Left Click)">
+          <span class="skill-key">LMB</span>
+          <span class="skill-kanji">剑</span>
+          <span class="skill-name">Sword Art</span>
+          <div class="skill-cd" id="cd-basic"></div>
+        </button>
+
+        <button class="skill-slot" id="slot-1" data-skill="slash" type="button" title="Sword Qi Slash (1)">
+          <span class="skill-key">1</span>
+          <span class="skill-kanji">斩</span>
+          <span class="skill-name">Qi Slash</span>
+          <span class="skill-cost">14 Qi</span>
+          <div class="skill-cd" id="cd-1"></div>
+        </button>
+
+        <button class="skill-slot" id="slot-2" data-skill="myriad" type="button" title="Myriad Flying Swords (2)">
+          <span class="skill-key">2</span>
+          <span class="skill-kanji">万</span>
+          <span class="skill-name">Myriad</span>
+          <span class="skill-cost">28 Qi</span>
+          <div class="skill-cd" id="cd-2"></div>
+        </button>
+
+        <button class="skill-slot" id="slot-3" data-skill="lotus" type="button" title="Jade Lotus Barrier (3)">
+          <span class="skill-key">3</span>
+          <span class="skill-kanji">莲</span>
+          <span class="skill-name">Lotus</span>
+          <span class="skill-cost">22 Qi</span>
+          <div class="skill-cd" id="cd-3"></div>
+        </button>
+
+        <button class="skill-slot" id="slot-4" data-skill="thunder" type="button" title="Nine Heavens Thunder (4)">
+          <span class="skill-key">4</span>
+          <span class="skill-kanji">雷</span>
+          <span class="skill-name">Thunder</span>
+          <span class="skill-cost">36 Qi</span>
+          <div class="skill-cd" id="cd-4"></div>
+        </button>
+
+        <button class="skill-slot" id="slot-5" data-skill="phoenix" type="button" title="Vermilion Phoenix Wave (5)">
+          <span class="skill-key">5</span>
+          <span class="skill-kanji">炎</span>
+          <span class="skill-name">Phoenix</span>
+          <span class="skill-cost">32 Qi</span>
+          <div class="skill-cd" id="cd-5"></div>
+        </button>
+
+        <button class="skill-slot" id="slot-6" data-skill="domain" type="button" title="Spatial Sword Domain (6)">
+          <span class="skill-key">6</span>
+          <span class="skill-kanji">域</span>
+          <span class="skill-name">Domain</span>
+          <span class="skill-cost">48 Qi</span>
+          <div class="skill-cd" id="cd-6"></div>
+        </button>
+
+        <div class="action-divider"></div>
+
+        <button class="skill-slot util-slot" id="slot-flight" data-skill="flight" type="button" title="Sword Flight (F)">
+          <span class="skill-key">F</span>
+          <span class="skill-kanji">御</span>
+          <span class="skill-name">Fly</span>
+        </button>
+
+        <button class="skill-slot util-slot" id="slot-meditate" data-skill="meditate" type="button" title="Meditate & Absorb Qi (C)">
+          <span class="skill-key">C</span>
+          <span class="skill-kanji">禅</span>
+          <span class="skill-name">Meditate</span>
+        </button>
+
+        <button class="skill-slot util-slot" id="slot-herb" data-skill="herb" type="button" title="Consume Best Spirit Herb or Pill (Q)">
+          <span class="skill-key">Q</span>
+          <span class="skill-kanji">丹</span>
+          <span class="skill-name">Herb (<span id="herb-count">2</span>)</span>
+        </button>
+      </nav>
+    </div>
+
+    <!-- Dialogue Overlay (Sect Elder & Steles) -->
+    <div id="dialogue-box" class="panel dialogue-box hidden" role="dialog" aria-label="Dialogue">
+      <div class="dialogue-speaker" id="dialogue-speaker">Elder Qingfeng · Azure Cloud Sect</div>
+      <p class="dialogue-text" id="dialogue-text"></p>
+      <div class="dialogue-actions" id="dialogue-actions">
+        <button id="dialogue-close" class="btn-primary" type="button">Farewell <kbd>E</kbd></button>
+      </div>
+    </div>
+
+    <!-- Cultivation, Dao, Alchemy & Spirit Pouch Modal -->
+    <div id="pouch-modal" class="modal-backdrop hidden" role="dialog" aria-label="Cultivation, Daos, and Alchemy">
+      <div class="panel modal-card wide-modal">
+        <header class="modal-header">
+          <div>
+            <h2>Cultivation, Daos &amp; Pill Furnace</h2>
+            <p class="modal-sub">Attune your Dao, temper your Spirit Sword, concoct breakthrough pills, and refine spirit herbs.</p>
+          </div>
+          <button id="close-pouch" class="icon-btn" type="button">Close <kbd>B</kbd></button>
+        </header>
+
+        <div class="pouch-grid">
+          <div class="pouch-section">
+            <h3>Dao Attributes</h3>
+            <div class="stat-list" id="dao-stats"></div>
+
+            <h3 style="margin-top: 16px;">Select Your Dao (大道)</h3>
+            <div class="dao-grid" id="dao-list"></div>
+
+            <h3 style="margin-top: 16px;">Dao Milestones</h3>
+            <ul class="milestone-list" id="milestone-list"></ul>
+          </div>
+
+          <div class="pouch-section">
+            <h3>Spirit Sword Tempering (炼剑)</h3>
+            <div id="sword-forge-box"></div>
+
+            <h3 style="margin-top: 16px;">Pill Alchemy Furnace (炼丹)</h3>
+            <div class="inventory-list" id="alchemy-list"></div>
+
+            <h3 style="margin-top: 16px;">Spirit Herbs &amp; Pills</h3>
+            <div class="inventory-list" id="inventory-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Controls & Guide Modal -->
+    <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-label="Controls and Guide">
+      <div class="panel modal-card help-card">
+        <header class="modal-header">
+          <div>
+            <h2>Scroll of the Azure Cloud</h2>
+            <p class="modal-sub">Controls &amp; Cultivation Path</p>
+          </div>
+          <button id="close-help" class="icon-btn" type="button">Close <kbd>H</kbd></button>
+        </header>
+        <div class="help-columns">
+          <div>
+            <h3>Movement &amp; Exploration</h3>
+            <ul class="key-list">
+              <li><kbd>W A S D</kbd> Move cultivator</li>
+              <li><kbd>Mouse Drag</kbd> or <kbd>Right Click</kbd> Orbit camera</li>
+              <li><kbd>Scroll</kbd> Zoom camera in / out</li>
+              <li><kbd>Space</kbd> Jump / Qinggong Double Jump (Ascend while flying)</li>
+              <li><kbd>Shift</kbd> Cloud-Step Dodge (Descend / Boost while flying)</li>
+              <li><kbd>F</kbd> Toggle <strong>Sword Flight (御剑飞行)</strong></li>
+              <li><kbd>E</kbd> Harvest herbs, talk to Elder, enter Secret Realm</li>
+            </ul>
+          </div>
+          <div>
+            <h3>Combat &amp; Cultivation</h3>
+            <ul class="key-list">
+              <li><kbd>Left Click</kbd> 3-Hit Azure Sword Combo</li>
+              <li><kbd>1</kbd> Sword Qi Slash · <kbd>2</kbd> Myriad Flying Swords</li>
+              <li><kbd>3</kbd> Jade Lotus Barrier · <kbd>4</kbd> Nine Heavens Thunder</li>
+              <li><kbd>C</kbd> Meditate &amp; draw Heaven-Earth Qi (3× inside Sect Array)</li>
+              <li><kbd>Q</kbd> Consume Spirit Herb (restores HP/Qi &amp; grants Cultivation)</li>
+              <li><kbd>T</kbd> Trigger Realm Breakthrough / Heavenly Tribulation</li>
+              <li><kbd>B</kbd> Open Cultivation &amp; Spirit Pouch</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Title / Landing Overlay -->
+    <div id="title-overlay" class="title-overlay">
+      <div class="title-card">
+        <div class="title-seal">青云问道</div>
+        <h1 class="title-main">Azure Cloud: Path of the Immortal</h1>
+        <p class="title-desc">
+          Step into a cel-shaded 3D Xianxia sandbox. Ride your flying sword across Jade Mist Peak, Emerald Bamboo Valley, and the Crimson Demon Rift. Gather spirit herbs, master Qi sword arts, challenge the Secret Realm Guardian, and survive Heavenly Tribulations to ascend.
+        </p>
+        <div class="title-features">
+          <span>Sword Flight &amp; Qinggong</span>
+          <span>Real-Time Qi Combat</span>
+          <span>Heavenly Tribulations</span>
+          <span>Secret Realm Boss</span>
+        </div>
+        <div class="title-actions">
+          <button id="btn-start-game" class="btn-primary btn-large" type="button">Enter the Mortal Realm</button>
+          <button id="btn-title-help" class="btn-secondary" type="button">Scroll of Controls</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
