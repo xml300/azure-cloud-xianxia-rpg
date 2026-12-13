@@ -24,6 +24,8 @@ export interface PlayerInput {
   right: boolean;
   jump: boolean;
   dodge: boolean;
+  analogX: number;
+  analogY: number;
 }
 
 export interface SavedCultivatorState {
@@ -426,7 +428,11 @@ export class CultivatorPlayer {
     if (input.backward) this._move.sub(this._fwd);
     if (input.right) this._move.add(this._right);
     if (input.left) this._move.sub(this._right);
-    if (this._move.lengthSq() > 0.001) this._move.normalize();
+    if (Math.abs(input.analogX) > 0.08 || Math.abs(input.analogY) > 0.08) {
+      this._move.addScaledVector(this._right, input.analogX);
+      this._move.addScaledVector(this._fwd, -input.analogY);
+    }
+    if (this._move.lengthSq() > 1) this._move.normalize();
     return this._move;
   }
 

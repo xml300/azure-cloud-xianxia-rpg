@@ -30,7 +30,6 @@ export class GameUI {
   private realmSeal = document.getElementById('realm-seal')!;
   private realmName = document.getElementById('realm-name')!;
   private realmStage = document.getElementById('realm-stage')!;
-  private realmSub = document.getElementById('realm-sub')!;
   private hpText = document.getElementById('hp-text')!;
   private hpBar = document.getElementById('hp-bar')!;
   private shieldBar = document.getElementById('shield-bar')!;
@@ -46,7 +45,8 @@ export class GameUI {
   private chipMeditate = document.getElementById('chip-meditate')!;
   private chipBuff = document.getElementById('chip-buff')!;
   private chipTrib = document.getElementById('chip-tribulation')!;
-  private perfReadout = document.getElementById('perf-readout')!;
+  private gamepadBadge = document.getElementById('gamepad-badge')!;
+  private audioGlyph = document.getElementById('audio-glyph')!;
 
   private biomeLabel = document.getElementById('biome-label')!;
   private qiDensityLabel = document.getElementById('qi-density-label')!;
@@ -93,6 +93,7 @@ export class GameUI {
   constructor(callbacks: {
     onStart: () => void;
     onSkill: (skill: string) => void;
+    onInteract: () => void;
     onBreakthrough: () => void;
     onConsumeHerb: (herbId: HerbId) => void;
     onSelectDao: (daoId: DaoId) => void;
@@ -121,16 +122,18 @@ export class GameUI {
     });
     document.getElementById('close-pouch')!.addEventListener('click', () => this.togglePouch(false));
 
-    document.getElementById('btn-audio')!.addEventListener('click', (e) => {
+    document.getElementById('btn-audio')!.addEventListener('click', () => {
       const muted = callbacks.onToggleAudio();
-      (e.currentTarget as HTMLButtonElement).textContent = muted ? 'Muted' : 'Sound';
+      this.audioGlyph.textContent = muted ? '✕' : '♪';
     });
 
     this.btBtn.addEventListener('click', () => callbacks.onBreakthrough());
+    this.interactPrompt.addEventListener('click', () => callbacks.onInteract());
     document.getElementById('dialogue-close')!.addEventListener('click', () => callbacks.onCloseDialogue());
 
-    document.querySelectorAll<HTMLButtonElement>('.skill-slot').forEach((btn) => {
-      btn.addEventListener('click', () => {
+    document.querySelectorAll<HTMLButtonElement>('.rad-btn').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
         const skill = btn.dataset.skill;
         if (skill) callbacks.onSkill(skill);
       });
@@ -158,6 +161,10 @@ export class GameUI {
         callbacks.onCraftRecipe(craftBtn.dataset.craftRecipe!);
       }
     });
+  }
+
+  public setGamepadConnected(connected: boolean): void {
+    this.gamepadBadge.classList.toggle('hidden', !connected);
   }
 
   private setText(el: HTMLElement, value: string): void {
@@ -208,10 +215,10 @@ export class GameUI {
     el.className = `log-entry ${tone === 'normal' ? '' : tone}`;
     el.textContent = message;
     this.eventLog.appendChild(el);
-    while (this.eventLog.children.length > 4) {
+    while (this.eventLog.children.length > 3) {
       this.eventLog.firstChild?.remove();
     }
-    window.setTimeout(() => el.remove(), 6500);
+    window.setTimeout(() => el.remove(), 4800);
   }
 
   public spawnFloatingText(
@@ -231,7 +238,7 @@ export class GameUI {
     el.style.left = `${x}px`;
     el.style.top = `${y}px`;
     this.floatingLayer.appendChild(el);
-    window.setTimeout(() => el.remove(), 960);
+    window.setTimeout(() => el.remove(), 920);
   }
 
   public showBiomeBanner(biomeId: BiomeId): void {
@@ -244,7 +251,7 @@ export class GameUI {
     if (this.bannerTimeout) window.clearTimeout(this.bannerTimeout);
     this.bannerTimeout = window.setTimeout(() => {
       this.worldBanner.classList.add('hidden');
-    }, 3200);
+    }, 2800);
   }
 
   public renderPouch(player: CultivatorPlayer, milestones: Milestone[]): void {
@@ -257,7 +264,6 @@ export class GameUI {
       <div class="stat-row"><span>Myriad Blades / Flight</span><strong>${s.myriadCount} Blades · ${player.effectiveFlightSpeed} m/s</strong></div>
     `;
 
-    // 4 Selectable Daos
     this.daoList.innerHTML = (Object.keys(DAO_DEFS) as DaoId[])
       .map((id) => {
         const d = DAO_DEFS[id];
@@ -275,7 +281,6 @@ export class GameUI {
       })
       .join('');
 
-    // Sword Tempering Forge
     const curSword = player.swordGrade;
     const nextSword = SWORD_GRADES[player.swordLevel + 1];
     if (nextSword) {
@@ -300,7 +305,6 @@ export class GameUI {
         </div>`;
     }
 
-    // Pill Alchemy Furnace
     this.alchemyList.innerHTML = ALCHEMY_RECIPES.map((rec) => {
       const resDef = HERB_DEFS[rec.result];
       const ingParts = (Object.keys(rec.ingredients) as HerbId[]).map((hid) => {
@@ -324,7 +328,6 @@ export class GameUI {
         </div>`;
     }).join('');
 
-    // Milestones
     this.milestoneList.innerHTML = milestones
       .map(
         (m) =>
@@ -332,7 +335,6 @@ export class GameUI {
       )
       .join('');
 
-    // Spirit Herbs & Pills Inventory
     const herbEntries = (Object.keys(HERB_DEFS) as HerbId[])
       .map((id) => ({ def: HERB_DEFS[id], count: player.inventory[id] ?? 0 }))
       .filter((x) => x.count > 0);
@@ -363,62 +365,53 @@ export class GameUI {
     biomeId: BiomeId,
     qiMultiplier: number,
     interactLabel: string | null,
-    activeBoss: EnemyEntity | null,
-    fps: number,
-    drawCalls: number
+    activeBoss: EnemyEntity | null
   ): void {
     const s = player.stage;
     this.setText(this.realmSeal, s.seal);
     this.setText(this.realmName, s.realm);
     this.setText(this.realmStage, s.stage);
-    this.setText(this.realmSub, s.subtitle);
 
     this.setText(
       this.hpText,
-      `${Math.ceil(player.hp)} / ${player.maxHp}${player.shield > 0 ? ` (+${Math.ceil(player.shield)})` : ''}`
+      `${Math.ceil(player.hp)}/${player.maxHp}${player.shield > 0 ? `+${Math.ceil(player.shield)}` : ''}`
     );
     this.hpBar.style.width = `${(player.hp / player.maxHp) * 100}%`;
     this.shieldBar.style.width = `${Math.min(100, (player.shield / player.maxHp) * 100)}%`;
 
-    this.setText(this.qiText, `${Math.floor(player.qi)} / ${player.maxQi}`);
+    this.setText(this.qiText, `${Math.floor(player.qi)}/${player.maxQi}`);
     this.qiBar.style.width = `${(player.qi / player.maxQi) * 100}%`;
 
-    this.setText(this.cultText, `${Math.floor(player.cultivation)} / ${s.qiRequired}`);
+    this.setText(this.cultText, `${Math.floor(player.cultivation)}/${s.qiRequired}`);
     this.cultBar.style.width = `${Math.min(100, (player.cultivation / s.qiRequired) * 100)}%`;
 
     this.btBtn.classList.toggle('hidden', !player.canBreakthrough || tribulation.active);
 
-    // Stance & Dao chips
-    this.setText(this.chipFlight, player.isFlying ? 'Sword Flight: Active' : 'Sword Flight: Grounded');
-    this.chipFlight.classList.toggle('active', player.isFlying);
+    // Compact status pills
+    this.chipFlight.classList.toggle('hidden', !player.isFlying);
     this.slotFlight.classList.toggle('active-toggle', player.isFlying);
 
-    this.setText(this.chipDao, player.dao.name);
-    this.setText(this.chipStones, `${player.spiritStones} Stones`);
+    this.setText(this.chipDao, player.dao.name.replace(' Dao', ''));
+    this.setText(this.chipStones, `${player.spiritStones} 灵`);
 
     this.chipMeditate.classList.toggle('hidden', !player.isMeditating);
-    this.chipMeditate.classList.toggle('active', player.isMeditating);
-    this.setText(this.chipMeditate, `Meditating · Qi ×${(qiMultiplier * player.dao.meditateMult).toFixed(1)}`);
+    this.setText(this.chipMeditate, `Meditating ×${(qiMultiplier * player.dao.meditateMult).toFixed(1)}`);
     this.slotMeditate.classList.toggle('active-toggle', player.isMeditating);
 
     const hasBuff = player.atkBuffTimer > 0 || player.tribResistTimer > 0;
     this.chipBuff.classList.toggle('hidden', !hasBuff);
     if (hasBuff) {
       const parts: string[] = [];
-      if (player.atkBuffTimer > 0) parts.push(`+35% Atk ${Math.ceil(player.atkBuffTimer)}s`);
-      if (player.tribResistTimer > 0) parts.push(`Trib Resist ${Math.ceil(player.tribResistTimer)}s`);
+      if (player.atkBuffTimer > 0) parts.push(`Atk ${Math.ceil(player.atkBuffTimer)}s`);
+      if (player.tribResistTimer > 0) parts.push(`Resist ${Math.ceil(player.tribResistTimer)}s`);
       this.setText(this.chipBuff, parts.join(' · '));
-      this.chipBuff.classList.add('active');
     }
 
     this.chipTrib.classList.toggle('hidden', !tribulation.active);
-    this.chipTrib.classList.add('danger');
 
     this.setText(this.biomeLabel, BIOMES[biomeId].name);
-    this.setText(this.qiDensityLabel, `Qi ×${qiMultiplier.toFixed(1)}`);
-    this.setText(this.perfReadout, `${fps} FPS · ${drawCalls} draws`);
+    this.setText(this.qiDensityLabel, `×${qiMultiplier.toFixed(1)}`);
 
-    // Boss bar
     if (activeBoss) {
       this.bossHud.classList.remove('hidden');
       this.setText(this.bossName, activeBoss.name);
@@ -428,19 +421,14 @@ export class GameUI {
       this.bossHud.classList.add('hidden');
     }
 
-    // Tribulation bar
     if (tribulation.active) {
       this.tribHud.classList.remove('hidden');
-      this.setText(
-        this.tribSub,
-        `Endure heavenly lightning (${tribulation.completedStrikes} / ${tribulation.totalStrikes} survived)`
-      );
+      this.setText(this.tribSub, `${tribulation.completedStrikes} / ${tribulation.totalStrikes}`);
       this.tribBar.style.width = `${(tribulation.completedStrikes / Math.max(1, tribulation.totalStrikes)) * 100}%`;
     } else {
       this.tribHud.classList.add('hidden');
     }
 
-    // Interact prompt
     if (interactLabel && !this.isDialogueOpen()) {
       this.interactPrompt.classList.remove('hidden');
       this.setText(this.interactText, interactLabel);
@@ -451,7 +439,6 @@ export class GameUI {
     const totalHerbs = Object.values(player.inventory).reduce((a, b) => a + b, 0);
     this.setText(this.herbCountEl, String(totalHerbs));
 
-    // Cooldown overlays
     this.updateCooldownEl('cd-basic', combat.skillCooldowns.basic);
     this.updateCooldownEl('cd-1', combat.skillCooldowns.slash);
     this.updateCooldownEl('cd-2', combat.skillCooldowns.myriad);
@@ -460,9 +447,8 @@ export class GameUI {
     this.updateCooldownEl('cd-5', combat.skillCooldowns.phoenix);
     this.updateCooldownEl('cd-6', combat.skillCooldowns.domain);
 
-    // Throttle minimap redraw to ~14 FPS for smooth performance
     const now = performance.now();
-    if (now - this.lastMinimapDraw > 70) {
+    if (now - this.lastMinimapDraw > 75) {
       this.lastMinimapDraw = now;
       this.drawMinimap(player, combat, world);
     }
@@ -482,8 +468,8 @@ export class GameUI {
 
   private drawMinimap(player: CultivatorPlayer, combat: CombatSystem, world: XianxiaWorld): void {
     const ctx = this.minimapCtx;
-    const w = 164;
-    const h = 164;
+    const w = 128;
+    const h = 128;
     ctx.clearRect(0, 0, w, h);
 
     if (player.inSecretRealm) {
@@ -492,18 +478,18 @@ export class GameUI {
       ctx.strokeStyle = '#68d4f0';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(w / 2, h / 2, 64, 0, Math.PI * 2);
+      ctx.arc(w / 2, h / 2, 50, 0, Math.PI * 2);
       ctx.stroke();
 
       const mapSr = (pos: THREE.Vector3) => ({
-        x: w / 2 + ((pos.x - SECRET_REALM_CENTER.x) / SECRET_REALM_RADIUS) * 62,
-        y: h / 2 + ((pos.z - SECRET_REALM_CENTER.z) / SECRET_REALM_RADIUS) * 62,
+        x: w / 2 + ((pos.x - SECRET_REALM_CENTER.x) / SECRET_REALM_RADIUS) * 48,
+        y: h / 2 + ((pos.z - SECRET_REALM_CENTER.z) / SECRET_REALM_RADIUS) * 48,
       });
 
       const exitP = mapSr(new THREE.Vector3(SECRET_REALM_CENTER.x, 0, SECRET_REALM_CENTER.z + SECRET_REALM_RADIUS - 5));
       ctx.fillStyle = '#f0c75e';
       ctx.beginPath();
-      ctx.arc(exitP.x, exitP.y, 4, 0, Math.PI * 2);
+      ctx.arc(exitP.x, exitP.y, 3.5, 0, Math.PI * 2);
       ctx.fill();
 
       for (const e of combat.enemies) {
@@ -511,7 +497,7 @@ export class GameUI {
         const p = mapSr(e.position);
         ctx.fillStyle = '#e85f4b';
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -529,7 +515,7 @@ export class GameUI {
 
     ctx.fillStyle = '#2d574a';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2, 22, 0, Math.PI * 2);
+    ctx.arc(w / 2, h / 2, 17, 0, Math.PI * 2);
     ctx.fill();
 
     const toMap = (x: number, z: number) => ({
@@ -540,20 +526,20 @@ export class GameUI {
     const sectP = toMap(0, 0);
     ctx.fillStyle = '#e5bc69';
     ctx.beginPath();
-    ctx.arc(sectP.x, sectP.y, 4, 0, Math.PI * 2);
+    ctx.arc(sectP.x, sectP.y, 3.2, 0, Math.PI * 2);
     ctx.fill();
 
     const portalP = toMap(SECT_PORTAL_POS.x, SECT_PORTAL_POS.z);
     ctx.fillStyle = '#69b5de';
     ctx.beginPath();
-    ctx.arc(portalP.x, portalP.y, 4.5, 0, Math.PI * 2);
+    ctx.arc(portalP.x, portalP.y, 3.6, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.fillStyle = '#59c4ac';
     for (const herb of world.herbs) {
       if (herb.collected) continue;
       const p = toMap(herb.position.x, herb.position.z);
-      ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+      ctx.fillRect(p.x - 1.2, p.y - 1.2, 2.4, 2.4);
     }
 
     for (const enemy of combat.enemies) {
@@ -561,7 +547,7 @@ export class GameUI {
       const p = toMap(enemy.position.x, enemy.position.z);
       ctx.fillStyle = enemy.isBoss ? '#ff9d47' : '#e36a5b';
       ctx.beginPath();
-      ctx.arc(p.x, p.y, enemy.isBoss ? 4.2 : 2.5, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, enemy.isBoss ? 3.5 : 2.1, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -575,10 +561,10 @@ export class GameUI {
     ctx.rotate(-yaw + Math.PI);
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.moveTo(0, -5);
-    ctx.lineTo(3.8, 4.5);
-    ctx.lineTo(0, 2.2);
-    ctx.lineTo(-3.8, 4.5);
+    ctx.moveTo(0, -4.5);
+    ctx.lineTo(3.2, 3.8);
+    ctx.lineTo(0, 1.8);
+    ctx.lineTo(-3.2, 3.8);
     ctx.closePath();
     ctx.fill();
     ctx.restore();

@@ -48,11 +48,6 @@ export class GameEngine {
   private lastFlightToggle = 0;
   private lastMeditateToggle = 0;
 
-  // FPS tracking
-  private frameCounter = 0;
-  private fpsAccum = 0;
-  private currentFps = 60;
-
   private input: PlayerInput = {
     forward: false,
     backward: false,
@@ -60,12 +55,24 @@ export class GameEngine {
     right: false,
     jump: false,
     dodge: false,
+    analogX: 0,
+    analogY: 0,
   };
 
-  private isDraggingCamera = false;
+  // Multi-touch & Mouse camera drag state
+  private cameraPointerId: number | null = null;
   private pointerDownPos = { x: 0, y: 0 };
+  private lastPointerPos = { x: 0, y: 0 };
   private pointerMovedDist = 0;
   private pointerDownButton = 0;
+
+  // Virtual left-thumbstick state
+  private joyPointerId: number | null = null;
+  private joyCenter = { x: 0, y: 0 };
+  private joyKnobEl = document.getElementById('joy-knob')!;
+
+  // Gamepad edge-trigger tracking
+  private prevGamepadButtons: boolean[] = [];
 
   private currentSkyColor = new THREE.Color(BIOMES.sect.skyColor);
   private currentFogColor = new THREE.Color(BIOMES.sect.fogColor);
@@ -80,20 +87,19 @@ export class GameEngine {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.1;
 
     this.scene = new THREE.Scene();
     this.scene.background = this.currentSkyColor;
     this.fog = new THREE.FogExp2(BIOMES.sect.fogColor, BIOMES.sect.fogDensity);
     this.scene.fog = this.fog;
 
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.25, 380);
+    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.25, 420);
 
-    this.hemiLight = new THREE.HemisphereLight(0xdff5f0, 0x3b4f45, 0.92);
+    this.hemiLight = new THREE.HemisphereLight(0xe5f7f2, 0x3b4f45, 0.96);
     this.scene.add(this.hemiLight);
 
-    // Optimized 1024x1024 directional shadow map
-    this.sunLight = new THREE.DirectionalLight(0xfff4d6, 1.45);
+    this.sunLight = new THREE.DirectionalLight(0xfff1cf, 1.5);
     this.sunLight.position.set(55, 85, 42);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(1024, 1024);
@@ -132,7 +138,7 @@ export class GameEngine {
         const nextStage = this.player.completeBreakthrough();
         this.sound.playBreakthrough();
         this.saveProgress();
-        this.ui.log(`Tribulation Survived! You ascended to ${nextStage.realm} (${nextStage.stage})!`, 'gold');
+        this.ui.log(`Tribulation Survived! Ascended to ${nextStage.realm} (${nextStage.stage})!`, 'gold');
         this.ui.spawnFloatingText(
           this.player.position.clone().add(new THREE.Vector3(0, 3.2, 0)),
           this.camera,
@@ -141,7 +147,7 @@ export class GameEngine {
         );
       },
       onFail: () => {
-        this.ui.log('The Heavenly Tribulation overwhelmed your meridians. Rest at the Sect and try again.', 'warn');
+        this.ui.log('The Heavenly Tribulation overwhelmed your meridians. Rest at the Sect.', 'warn');
         this.respawnAtSect();
       },
       onLog: (msg, tone) => this.ui.log(msg, tone),
@@ -154,12 +160,9 @@ export class GameEngine {
         this.sound.unlock();
         this.sound.playChime(0);
         this.ui.showBiomeBanner('sect');
-        this.ui.log(
-          'Welcome to Jade Mist Peak. Press F to fly, C to meditate, B for Daos & Alchemy, or E to interact.',
-          'gold'
-        );
       },
       onSkill: (skill) => this.triggerSkillByName(skill),
+      onInteract: () => this.handleInteract(),
       onBreakthrough: () => this.attemptBreakthrough(),
       onConsumeHerb: (herbId) => this.consumeHerb(herbId),
       onSelectDao: (daoId) => this.selectDao(daoId),
@@ -171,6 +174,7 @@ export class GameEngine {
     });
 
     this.bindEvents();
+    this.bindTouchJoystick();
     this.animate();
   }
 
@@ -178,16 +182,14 @@ export class GameEngine {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(this.player.serialize()));
     } catch {
-      // Ignore storage quota / private mode errors
+      // Ignore storage errors
     }
   }
 
   private loadSavedProgress(): void {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
-      if (raw) {
-        this.player.deserialize(JSON.parse(raw));
-      }
+      if (raw) this.player.deserialize(JSON.parse(raw));
     } catch {
       // Ignore corrupted save
     }
@@ -198,7 +200,7 @@ export class GameEngine {
     this.sound.playChime(4);
     this.saveProgress();
     const def = DAO_DEFS[daoId];
-    this.ui.log(`Attuned to the ${def.name} (${def.cnName})!`, 'gold');
+    this.ui.log(`Attuned to ${def.name} (${def.cnName}).`, 'gold');
     this.ui.renderPouch(this.player, this.getMilestones());
   }
 
@@ -206,10 +208,7 @@ export class GameEngine {
     if (this.player.upgradeSword()) {
       this.sound.playBreakthrough();
       this.saveProgress();
-      this.ui.log(
-        `Tempered your sword into a ${this.player.swordGrade.name} (+${this.player.swordGrade.bonusAttack} Attack)!`,
-        'gold'
-      );
+      this.ui.log(`Tempered sword into ${this.player.swordGrade.name}!`, 'gold');
       this.ui.renderPouch(this.player, this.getMilestones());
     }
   }
@@ -229,8 +228,139 @@ export class GameEngine {
     this.sound.playBreakthrough();
     this.saveProgress();
     const res = HERB_DEFS[rec.result];
-    this.ui.log(`Concocted 1× ${res.name} (${res.cnName}) in the Pill Furnace!`, 'gold');
+    this.ui.log(`Concocted 1× ${res.name} (${res.cnName})!`, 'gold');
     this.ui.renderPouch(this.player, this.getMilestones());
+  }
+
+  private bindTouchJoystick(): void {
+    const joyEl = document.getElementById('touch-joystick')!;
+    const maxRadius = 38;
+
+    joyEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (!this.started || this.ui.isModalOpen()) return;
+      this.sound.unlock();
+      this.joyPointerId = e.pointerId;
+      const rect = joyEl.getBoundingClientRect();
+      this.joyCenter = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      joyEl.setPointerCapture(e.pointerId);
+      this.updateJoystickPos(e.clientX, e.clientY, maxRadius);
+    });
+
+    joyEl.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this.joyPointerId) return;
+      this.updateJoystickPos(e.clientX, e.clientY, maxRadius);
+    });
+
+    const resetJoy = (e: PointerEvent) => {
+      if (e.pointerId !== this.joyPointerId) return;
+      this.joyPointerId = null;
+      this.input.analogX = 0;
+      this.input.analogY = 0;
+      this.joyKnobEl.style.transform = 'translate(0px, 0px)';
+    };
+    joyEl.addEventListener('pointerup', resetJoy);
+    joyEl.addEventListener('pointercancel', resetJoy);
+  }
+
+  private updateJoystickPos(clientX: number, clientY: number, maxRadius: number): void {
+    const dx = clientX - this.joyCenter.x;
+    const dy = clientY - this.joyCenter.y;
+    const dist = Math.hypot(dx, dy);
+    const clamped = Math.min(dist, maxRadius);
+    const ang = Math.atan2(dy, dx);
+    const ox = Math.cos(ang) * clamped;
+    const oy = Math.sin(ang) * clamped;
+    this.joyKnobEl.style.transform = `translate(${ox}px, ${oy}px)`;
+    this.input.analogX = ox / maxRadius;
+    this.input.analogY = oy / maxRadius;
+  }
+
+  private pollGamepad(dt: number): void {
+    if (!navigator.getGamepads) return;
+    const pads = navigator.getGamepads();
+    let pad: Gamepad | null = null;
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i] && pads[i]!.connected) {
+        pad = pads[i];
+        break;
+      }
+    }
+    this.ui.setGamepadConnected(!!pad);
+    if (!pad) return;
+
+    const pressed = (idx: number) => Boolean(pad!.buttons[idx]?.pressed);
+    const justPressed = (idx: number) => pressed(idx) && !this.prevGamepadButtons[idx];
+
+    // Start button (9) toggles Dao & Pouch modal
+    if (justPressed(9) && this.started) {
+      const opened = this.ui.togglePouch();
+      if (opened) this.ui.renderPouch(this.player, this.getMilestones());
+    }
+
+    if (this.ui.isModalOpen()) {
+      if (justPressed(1)) {
+        this.ui.togglePouch(false);
+        this.ui.toggleHelp(false);
+        this.ui.hideDialogue();
+      } else if (justPressed(0) && !this.started) {
+        document.getElementById('btn-start-game')?.click();
+      } else if (justPressed(0) && this.ui.isDialogueOpen()) {
+        this.ui.hideDialogue();
+      }
+      this.prevGamepadButtons = pad.buttons.map((b) => b.pressed);
+      return;
+    }
+
+    // Left Stick -> Analog Move
+    const lx = Math.abs(pad.axes[0] ?? 0) > 0.16 ? pad.axes[0] : 0;
+    const ly = Math.abs(pad.axes[1] ?? 0) > 0.16 ? pad.axes[1] : 0;
+    if (this.joyPointerId === null) {
+      this.input.analogX = lx;
+      this.input.analogY = ly;
+    }
+
+    // Right Stick -> Camera Orbit
+    const rx = Math.abs(pad.axes[2] ?? 0) > 0.16 ? pad.axes[2] : 0;
+    const ry = Math.abs(pad.axes[3] ?? 0) > 0.16 ? pad.axes[3] : 0;
+    this.player.cameraYaw -= rx * dt * 2.5;
+    this.player.cameraPitch = THREE.MathUtils.clamp(this.player.cameraPitch + ry * dt * 1.8, 0.06, 1.15);
+
+    const lbHeld = pressed(4);
+
+    // Face Buttons (with LB skill-chord modifier)
+    if (justPressed(0)) {
+      this.player.triggerJump();
+    }
+    this.input.jump = pressed(0);
+
+    if (justPressed(1)) {
+      if (lbHeld) this.triggerSkillByName('domain');
+      else this.triggerSkillByName('dodge');
+    }
+    this.input.dodge = pressed(1) && !lbHeld;
+
+    if (justPressed(2)) {
+      if (lbHeld) this.triggerSkillByName('myriad');
+      else this.triggerSkillByName('basic');
+    }
+    if (justPressed(3)) {
+      if (lbHeld) this.triggerSkillByName('thunder');
+      else this.triggerSkillByName('flight');
+    }
+
+    // Bumpers & Triggers
+    if (justPressed(5)) this.triggerSkillByName('phoenix');
+    if (justPressed(6)) this.triggerSkillByName('lotus');
+    if (justPressed(7)) this.triggerSkillByName('slash');
+
+    // D-Pad: Up Herb, Down Breakthrough, Left Meditate, Right Interact
+    if (justPressed(12)) this.triggerSkillByName('herb');
+    if (justPressed(13)) this.attemptBreakthrough();
+    if (justPressed(14)) this.triggerSkillByName('meditate');
+    if (justPressed(15)) this.handleInteract();
+
+    this.prevGamepadButtons = pad.buttons.map((b) => b.pressed);
   }
 
   private bindEvents(): void {
@@ -245,27 +375,40 @@ export class GameEngine {
 
     canvas.addEventListener('pointerdown', (e) => {
       if (!this.started || this.ui.isModalOpen()) return;
+      if (this.cameraPointerId !== null) return;
       this.sound.unlock();
-      this.isDraggingCamera = true;
+      this.cameraPointerId = e.pointerId;
       this.pointerDownButton = e.button;
       this.pointerDownPos = { x: e.clientX, y: e.clientY };
+      this.lastPointerPos = { x: e.clientX, y: e.clientY };
       this.pointerMovedDist = 0;
     });
 
     window.addEventListener('pointermove', (e) => {
-      if (!this.isDraggingCamera || !this.started) return;
-      this.pointerMovedDist +=
-        Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) * 0.05;
-      this.player.cameraYaw -= e.movementX * 0.0055;
-      this.player.cameraPitch = THREE.MathUtils.clamp(this.player.cameraPitch + e.movementY * 0.0045, 0.06, 1.15);
+      if (e.pointerId !== this.cameraPointerId || !this.started) return;
+      const dx = e.clientX - this.lastPointerPos.x;
+      const dy = e.clientY - this.lastPointerPos.y;
+      this.lastPointerPos = { x: e.clientX, y: e.clientY };
+      this.pointerMovedDist += Math.hypot(dx, dy);
+      const sens = e.pointerType === 'touch' ? 0.0075 : 0.0055;
+      this.player.cameraYaw -= dx * sens;
+      this.player.cameraPitch = THREE.MathUtils.clamp(this.player.cameraPitch + dy * sens * 0.85, 0.06, 1.15);
     });
 
-    window.addEventListener('pointerup', () => {
-      if (this.isDraggingCamera && this.pointerDownButton === 0 && this.pointerMovedDist < 3.5 && !this.ui.isModalOpen()) {
+    const endCameraDrag = (e: PointerEvent) => {
+      if (e.pointerId !== this.cameraPointerId) return;
+      if (
+        e.pointerType === 'mouse' &&
+        this.pointerDownButton === 0 &&
+        this.pointerMovedDist < 8 &&
+        !this.ui.isModalOpen()
+      ) {
         this.combat.performBasicAttack(this.player);
       }
-      this.isDraggingCamera = false;
-    });
+      this.cameraPointerId = null;
+    };
+    window.addEventListener('pointerup', endCameraDrag);
+    window.addEventListener('pointercancel', endCameraDrag);
 
     canvas.addEventListener(
       'wheel',
@@ -323,9 +466,7 @@ export class GameEngine {
           break;
         case 'ShiftLeft': case 'ShiftRight':
           if (!this.input.dodge && !this.player.isFlying) {
-            if (this.player.triggerDodge(this.input)) {
-              this.sound.playSwordSwing(1);
-            }
+            this.triggerSkillByName('dodge');
           }
           this.input.dodge = true;
           break;
@@ -359,6 +500,12 @@ export class GameEngine {
     if (!this.started) return;
     switch (skill) {
       case 'basic': this.combat.performBasicAttack(this.player); break;
+      case 'jump': this.player.triggerJump(); break;
+      case 'dodge':
+        if (this.player.triggerDodge(this.input)) {
+          this.sound.playSwordSwing(1);
+        }
+        break;
       case 'slash': this.combat.castSwordQiSlash(this.player); break;
       case 'myriad': this.combat.castMyriadSwords(this.player); break;
       case 'lotus': this.combat.castLotusBarrier(this.player); break;
@@ -371,7 +518,7 @@ export class GameEngine {
         this.lastFlightToggle = now;
         const active = this.player.toggleFlight();
         this.sound.playChime(active ? 4 : 1);
-        this.ui.log(active ? 'Mounted your Spirit Sword! Space ascends, Shift boosts/descends.' : 'Dismounted Spirit Sword.');
+        this.ui.log(active ? 'Mounted Spirit Sword.' : 'Dismounted Spirit Sword.');
         break;
       }
       case 'meditate': {
@@ -381,7 +528,7 @@ export class GameEngine {
         const active = this.player.toggleMeditate();
         if (active) {
           this.sound.playChime(2);
-          this.ui.log('Entered lotus meditation, drawing Heaven-Earth Spirit Qi.');
+          this.ui.log('Drawing Heaven-Earth Spirit Qi.');
         }
         break;
       }
@@ -396,7 +543,7 @@ export class GameEngine {
         ];
         const found = order.find((id) => (this.player.inventory[id] ?? 0) > 0);
         if (found) this.consumeHerb(found);
-        else this.ui.log('No spirit herbs or pills in your pouch.', 'warn');
+        else this.ui.log('No spirit herbs or pills in pouch.', 'warn');
         break;
       }
     }
@@ -428,16 +575,13 @@ export class GameEngine {
       `+${cultGain} Qi`,
       'heal'
     );
-    this.ui.log(`Refined ${def.name}: +${hpGain} HP, +${qiGain} Qi, +${cultGain} Cultivation.`, 'gold');
+    this.ui.log(`Refined ${def.name}: +${cultGain} Cultivation.`, 'gold');
     this.ui.renderPouch(this.player, this.getMilestones());
   }
 
   private attemptBreakthrough(): void {
     if (this.tribulation.active) return;
-    if (!this.player.canBreakthrough) {
-      this.ui.log('Your dantian Qi is not yet full for a breakthrough.', 'warn');
-      return;
-    }
+    if (!this.player.canBreakthrough) return;
 
     const stage = this.player.stage;
     if (stage.isMajorBreakthrough) {
@@ -448,7 +592,7 @@ export class GameEngine {
       this.tribulation.spawnAscensionPillar(this.player.position);
       this.sound.playBreakthrough();
       this.saveProgress();
-      this.ui.log(`Breakthrough succeeded! You reached ${next.realm} (${next.stage}).`, 'gold');
+      this.ui.log(`Ascended to ${next.realm} (${next.stage})!`, 'gold');
       this.ui.spawnFloatingText(
         this.player.position.clone().add(new THREE.Vector3(0, 3.0, 0)),
         this.camera,
@@ -467,7 +611,7 @@ export class GameEngine {
         if (herb.position.distanceTo(p) < 3.4) {
           const def = HERB_DEFS[herb.herbId];
           return {
-            label: `Harvest ${def.name} (${def.cnName})`,
+            label: `Harvest ${def.name}`,
             action: () => {
               herb.collected = true;
               herb.mesh.visible = false;
@@ -475,7 +619,7 @@ export class GameEngine {
               this.player.inventory[herb.herbId] = (this.player.inventory[herb.herbId] ?? 0) + 1;
               this.player.herbsCollected++;
               this.sound.playChime(3);
-              this.ui.log(`Harvested ${def.name} (${def.cnName}). Press Q to refine or B for Alchemy.`, 'gold');
+              this.ui.log(`Harvested ${def.name} (${def.cnName}).`, 'gold');
               this.ui.spawnFloatingText(herb.position.clone().add(new THREE.Vector3(0, 1.5, 0)), this.camera, `+1 ${def.name}`, 'qi');
             },
           };
@@ -510,9 +654,9 @@ export class GameEngine {
       const stage = this.player.stage;
       let msg = '';
       if (this.player.bossDefeated && this.player.demonLordDefeated) {
-        msg = `Immortal legends will sing of your name! Both the Ancient Sword Remnant and the Heavenly Demon Lord have fallen to your ${this.player.dao.name}. Ascend through Void Refinement toward Mahayana Immortality!`;
+        msg = `Immortal legends will sing of your name! Both the Ancient Sword Remnant and the Heavenly Demon Lord have fallen to your ${this.player.dao.name}. Ascend toward Mahayana Immortality!`;
       } else if (this.player.stageIndex < 3) {
-        msg = `Greetings, disciple of the ${this.player.dao.name}. Meditate [C] within our Spirit Gathering Array for 3× Qi, use the Bronze Cauldron [E] to concoct Foundation Pills and temper your Spirit Sword, or fly [F] to the floating sky islands for rare relics!`;
+        msg = `Greetings, disciple of the ${this.player.dao.name}. Meditate within our Spirit Gathering Array for 3× Qi, use the Bronze Cauldron to concoct Foundation Pills and temper your Spirit Sword, or fly to the floating sky islands for rare relics!`;
       } else {
         msg = `Your ${stage.realm} aura shakes the clouds! Enter the Secret Realm portal in the northeast Sword Ruins to challenge the Ancient Sword Remnant, or confront the Heavenly Demon Lord deep within the northwest Crimson Demon Rift.`;
       }
@@ -525,7 +669,7 @@ export class GameEngine {
     } else if (kind === 'stele') {
       this.ui.showDialogue(
         'Azure Cloud Dao Stele',
-        '“Seven Great Realms climb toward Immortality: Qi Condensation, Foundation Establishment, Golden Core, Nascent Soul, Soul Formation, Void Refinement, and Mahayana Immortal. Concoct Foundation Pills [B] to soften Heavenly Tribulations, and master Vermilion Phoenix [5] & Spatial Sword Domain [6].”'
+        '“Seven Great Realms climb toward Immortality: Qi Condensation, Foundation Establishment, Golden Core, Nascent Soul, Soul Formation, Void Refinement, and Mahayana Immortal. Concoct Foundation Pills to soften Heavenly Tribulations.”'
       );
     } else if (kind === 'portal_enter') {
       this.player.inSecretRealm = true;
@@ -537,7 +681,6 @@ export class GameEngine {
       );
       this.player.velocity.set(0, 0, 0);
       this.ui.showBiomeBanner('secret_realm');
-      this.ui.log('Stepped into the Celestial Sword Secret Realm! The Ancient Sword Remnant awaits.', 'gold');
     } else if (kind === 'portal_exit') {
       this.player.inSecretRealm = false;
       this.player.isFlying = false;
@@ -548,7 +691,6 @@ export class GameEngine {
       );
       this.player.velocity.set(0, 0, 0);
       this.ui.showBiomeBanner('ruins');
-      this.ui.log('Returned to the Ancient Sword Ruins.');
     }
   }
 
@@ -564,7 +706,7 @@ export class GameEngine {
       SECT_ARRAY_CENTER.z
     );
     this.player.velocity.set(0, 0, 0);
-    this.ui.log('Your spirit returned safely to the Azure Cloud Sect Sanctuary.', 'gold');
+    this.ui.log('Returned safely to Jade Mist Peak.', 'gold');
   }
 
   private getMilestones(): Milestone[] {
@@ -584,16 +726,8 @@ export class GameEngine {
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
 
-    // FPS counter update every 0.5s
-    this.frameCounter++;
-    this.fpsAccum += dt;
-    if (this.fpsAccum >= 0.5) {
-      this.currentFps = Math.round(this.frameCounter / this.fpsAccum);
-      this.frameCounter = 0;
-      this.fpsAccum = 0;
-    }
-
-    this.world.update(dt, this.elapsed);
+    this.pollGamepad(dt);
+    this.world.update(dt, this.elapsed, this.player.position);
 
     if (!this.started) {
       const ang = this.elapsed * 0.14;
@@ -626,7 +760,7 @@ export class GameEngine {
     this.tribulation.update(dt, this.elapsed, this.player);
 
     if (this.player.hp <= 0 && !this.tribulation.active) {
-      this.ui.log('Your vitality was depleted! Returning to Jade Mist Peak to recover.', 'warn');
+      this.ui.log('Vitality depleted — returning to Jade Mist Peak.', 'warn');
       this.respawnAtSect();
     }
 
@@ -654,9 +788,7 @@ export class GameEngine {
       biomeId,
       qiMultiplier,
       nearestInteract ? nearestInteract.label : null,
-      activeBoss,
-      this.currentFps,
-      this.renderer.info.render.calls
+      activeBoss
     );
 
     this.renderer.render(this.scene, this.camera);

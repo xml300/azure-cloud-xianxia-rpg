@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { BiomeId, HERB_DEFS, HerbId } from './types';
-import { createToonMaterial } from './toon';
+import {
+  createToonMaterial,
+  getPlazaTileTexture,
+  getRoofTileTexture,
+  getTerrainTexture,
+} from './toon';
 
 export interface HerbNode {
   id: number;
@@ -87,15 +92,15 @@ export class XianxiaWorld {
   public herbs: HerbNode[] = [];
   public interactables: InteractablePoint[] = [];
 
+  private skyDome!: THREE.Mesh;
   private arrayRing!: THREE.Mesh;
   private cauldronFlame!: THREE.Mesh;
+  private waterfallMesh!: THREE.Mesh;
   private portalRings: THREE.Mesh[] = [];
   private floatingIslands: { mesh: THREE.Group; baseY: number; phase: number }[] = [];
   private qiMotes!: THREE.Points;
-  private clouds: THREE.Group[] = [];
   private nextHerbId = 1;
 
-  // Shared geometries for herb nodes (minimizes memory & draw overhead)
   private herbStemGeo = new THREE.CylinderGeometry(0.08, 0.12, 0.85, 6);
   private herbBudGeo = new THREE.OctahedronGeometry(0.42);
   private herbRingGeo = new THREE.RingGeometry(0.55, 0.72, 16);
@@ -103,10 +108,12 @@ export class XianxiaWorld {
   constructor(scene: THREE.Scene) {
     this.herbRingGeo.rotateX(-Math.PI / 2);
     scene.add(this.group);
+    this.buildSkyAndMountains();
     this.buildTerrain();
     this.buildWater();
     this.buildSectSanctuary();
     this.buildBambooValleyInstanced();
+    this.buildLushGrassAndRocks();
     this.buildCrimsonRift();
     this.buildAncientRuins();
     this.buildFloatingIslands();
@@ -116,9 +123,83 @@ export class XianxiaWorld {
     this.spawnInitialHerbs();
   }
 
+  private buildSkyAndMountains(): void {
+    // Vertical gradient Celestial Sky Dome
+    const skyGeo = new THREE.SphereGeometry(320, 24, 16);
+    const pos = skyGeo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const zenith = new THREE.Color(0x4b7fa3);
+    const mid = new THREE.Color(0x93c4c9);
+    const horizon = new THREE.Color(0xe3dec8);
+    const c = new THREE.Color();
+
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const t = THREE.MathUtils.clamp((y + 40) / 300, 0, 1);
+      if (t < 0.35) {
+        c.lerpColors(horizon, mid, t / 0.35);
+      } else {
+        c.lerpColors(mid, zenith, (t - 0.35) / 0.65);
+      }
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+    skyGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    this.skyDome = new THREE.Mesh(
+      skyGeo,
+      new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false })
+    );
+    this.group.add(this.skyDome);
+
+    // Radiant Sun Disc & Soft Halo
+    const sunDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(18, 24),
+      new THREE.MeshBasicMaterial({ color: 0xfff3cf, fog: false })
+    );
+    sunDisc.position.set(135, 130, -160);
+    sunDisc.lookAt(0, 20, 0);
+    this.group.add(sunDisc);
+
+    const sunHalo = new THREE.Mesh(
+      new THREE.RingGeometry(18, 34, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe6a6,
+        transparent: true,
+        opacity: 0.25,
+        side: THREE.DoubleSide,
+        fog: false,
+      })
+    );
+    sunHalo.position.copy(sunDisc.position);
+    sunHalo.lookAt(0, 20, 0);
+    this.group.add(sunHalo);
+
+    // Distant Guilin / Zhangjiajie Xianxia Karst Mountain Ring (Instanced, 1 draw call)
+    const peakCount = 26;
+    const peakGeo = new THREE.ConeGeometry(22, 85, 6);
+    const peakMat = createToonMaterial(0x5d828c, { transparent: true, opacity: 0.92 });
+    const peakInst = new THREE.InstancedMesh(peakGeo, peakMat, peakCount);
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < peakCount; i++) {
+      const ang = (i / peakCount) * Math.PI * 2 + (i % 2) * 0.11;
+      const dist = 178 + (i % 3) * 24;
+      const hScale = 0.7 + ((i * 19) % 10) * 0.12;
+      const rScale = 0.65 + ((i * 13) % 7) * 0.14;
+      dummy.position.set(Math.cos(ang) * dist, 22 * hScale, Math.sin(ang) * dist);
+      dummy.rotation.set(0, i * 0.8, 0);
+      dummy.scale.set(rScale, hScale, rScale);
+      dummy.updateMatrix();
+      peakInst.setMatrixAt(i, dummy.matrix);
+    }
+    peakInst.instanceMatrix.needsUpdate = true;
+    this.group.add(peakInst);
+  }
+
   private buildTerrain(): void {
     const size = WORLD_HALF_SIZE * 2;
-    const segments = 120;
+    const segments = 124;
     const geo = new THREE.PlaneGeometry(size, size, segments, segments);
     geo.rotateX(-Math.PI / 2);
 
@@ -134,18 +215,18 @@ export class XianxiaWorld {
 
       const biome = getBiomeAt(x, z, false);
       if (biome === 'sect') {
-        color.setHex(y > 5.8 ? 0x6f9e86 : 0x56856e);
+        color.setHex(y > 5.8 ? 0x6ba186 : 0x52826a);
       } else if (biome === 'rift') {
-        color.setHex(y < 1.2 ? 0x472826 : y > 6.5 ? 0x5c3631 : 0x3b2626);
+        color.setHex(y < 1.2 ? 0x452524 : y > 6.5 ? 0x633832 : 0x3b2424);
       } else if (biome === 'ruins') {
-        color.setHex(y > 4.8 ? 0x6a7d8a : 0x556873);
+        color.setHex(y > 4.8 ? 0x6a7f8c : 0x536673);
       } else {
-        if (y < -1.5) color.setHex(0x8a9c82);
-        else if (y > 9.0) color.setHex(0x6d7f7a);
-        else color.setHex(0x4c8c69);
+        if (y < -1.5) color.setHex(0x88997f);
+        else if (y > 9.0) color.setHex(0x697d78);
+        else color.setHex(0x4a8e67);
       }
 
-      const shade = 0.94 + 0.1 * Math.sin(x * 0.14 + z * 0.11);
+      const shade = 0.93 + 0.11 * Math.sin(x * 0.14 + z * 0.11);
       colors[i * 3] = Math.min(1, color.r * shade);
       colors[i * 3 + 1] = Math.min(1, color.g * shade);
       colors[i * 3 + 2] = Math.min(1, color.b * shade);
@@ -154,35 +235,37 @@ export class XianxiaWorld {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
 
-    const mat = createToonMaterial(0xffffff, { vertexColors: true });
+    const mat = createToonMaterial(0xffffff, {
+      vertexColors: true,
+      map: getTerrainTexture(),
+    });
     const terrain = new THREE.Mesh(geo, mat);
     terrain.receiveShadow = true;
     this.group.add(terrain);
   }
 
   private buildWater(): void {
-    const waterGeo = new THREE.CircleGeometry(24, 32);
+    const waterGeo = new THREE.CircleGeometry(24, 36);
     waterGeo.rotateX(-Math.PI / 2);
-    const waterMat = createToonMaterial(0x3ba3ad, {
+    const waterMat = createToonMaterial(0x3ba8b5, {
       transparent: true,
-      opacity: 0.78,
-      emissive: 0x164c54,
-      emissiveIntensity: 0.25,
+      opacity: 0.8,
+      emissive: 0x164e57,
+      emissiveIntensity: 0.28,
     });
     const water = new THREE.Mesh(waterGeo, waterMat);
     water.position.set(52, -1.3, 44);
     this.group.add(water);
 
-    // Instanced lotus pads & blossoms (2 draw calls total instead of 24)
-    const padCount = 18;
+    const padCount = 20;
     const padInst = new THREE.InstancedMesh(
       new THREE.CylinderGeometry(1.1, 1.1, 0.12, 8),
-      createToonMaterial(0x357d52),
+      createToonMaterial(0x358054),
       padCount
     );
     const blossomInst = new THREE.InstancedMesh(
       new THREE.ConeGeometry(0.42, 0.48, 6),
-      createToonMaterial(0xf09db5, { emissive: 0x5c2235, emissiveIntensity: 0.2 }),
+      createToonMaterial(0xf5a6bd, { emissive: 0x5c2235, emissiveIntensity: 0.22 }),
       padCount / 2
     );
     const dummy = new THREE.Object3D();
@@ -194,11 +277,12 @@ export class XianxiaWorld {
       const lz = 44 + Math.sin(ang) * rad;
       dummy.position.set(lx, -1.22, lz);
       dummy.rotation.set(0, ang, 0);
-      dummy.scale.setScalar(1);
+      dummy.scale.setScalar(0.9 + (i % 3) * 0.18);
       dummy.updateMatrix();
       padInst.setMatrixAt(i, dummy.matrix);
       if (i % 2 === 0 && bIdx < padCount / 2) {
         dummy.position.set(lx, -0.95, lz);
+        dummy.scale.setScalar(1);
         dummy.updateMatrix();
         blossomInst.setMatrixAt(bIdx++, dummy.matrix);
       }
@@ -211,66 +295,138 @@ export class XianxiaWorld {
   private buildSectSanctuary(): void {
     const baseY = getTerrainHeight(0, 0, false);
 
+    // Carved Jade-Stone Circular Plaza with procedural tile texture
     const plaza = new THREE.Mesh(
-      new THREE.CylinderGeometry(21, 22.5, 0.8, 24),
-      createToonMaterial(0xd5d8cc)
+      new THREE.CylinderGeometry(21.5, 23, 0.8, 32),
+      createToonMaterial(0xe0e2d6, { map: getPlazaTileTexture() })
     );
     plaza.position.set(0, baseY - 0.15, 0);
     plaza.receiveShadow = true;
     this.group.add(plaza);
 
-    // Azure Cloud Sect 3-tier Pagoda
+    // Warm courtyard point light
+    const sectLight = new THREE.PointLight(0xffd28a, 1.4, 34);
+    sectLight.position.set(0, baseY + 7.5, -2);
+    this.group.add(sectLight);
+
+    // Upgraded Azure Cloud Sect 3-tier Pagoda with tiled eaves, balconies & lanterns
     const pagoda = new THREE.Group();
     pagoda.position.set(0, baseY + 0.25, -11);
 
     const stoneMat = createToonMaterial(0xc8ccc0);
-    const pillarMat = createToonMaterial(0x8f332c);
-    const wallMat = createToonMaterial(0xe8e2d2);
-    const roofMat = createToonMaterial(0x285e61);
-    const goldMat = createToonMaterial(0xdca84a, { emissive: 0x5c3e0c, emissiveIntensity: 0.25 });
+    const pillarMat = createToonMaterial(0x94322b);
+    const wallMat = createToonMaterial(0xede7d8);
+    const roofMat = createToonMaterial(0x255f63, { map: getRoofTileTexture() });
+    const goldMat = createToonMaterial(0xe0ad4c, { emissive: 0x5c3e0c, emissiveIntensity: 0.28 });
+    const lanternMat = createToonMaterial(0xff9c4a, { emissive: 0xe66220, emissiveIntensity: 0.85 });
 
-    const dais = new THREE.Mesh(new THREE.BoxGeometry(13, 1.4, 10), stoneMat);
-    dais.position.y = 0.7;
+    // Layered stone dais & front steps
+    const dais = new THREE.Mesh(new THREE.BoxGeometry(14, 1.5, 11), stoneMat);
+    dais.position.y = 0.75;
     dais.castShadow = true;
     dais.receiveShadow = true;
     pagoda.add(dais);
 
+    for (let s = 0; s < 3; s++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.45, 1.1), stoneMat);
+      step.position.set(0, 0.22 + s * 0.44, 6.6 - s * 0.55);
+      pagoda.add(step);
+    }
+
     const tiers = [
-      { y: 1.4, w: 9.2, h: 4.0, roofR: 8.4 },
-      { y: 5.4, w: 6.8, h: 3.3, roofR: 6.6 },
-      { y: 8.7, w: 4.6, h: 2.6, roofR: 4.8 },
+      { y: 1.5, w: 9.6, h: 4.1, roofR: 8.8 },
+      { y: 5.6, w: 7.0, h: 3.4, roofR: 6.9 },
+      { y: 9.0, w: 4.8, h: 2.7, roofR: 5.1 },
     ];
     for (const t of tiers) {
-      const body = new THREE.Mesh(new THREE.BoxGeometry(t.w, t.h, t.w * 0.82), wallMat);
+      const body = new THREE.Mesh(new THREE.BoxGeometry(t.w, t.h, t.w * 0.84), wallMat);
       body.position.y = t.y + t.h / 2;
       body.castShadow = true;
       body.receiveShadow = true;
       pagoda.add(body);
 
+      // Balcony railing band
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(t.w + 1.0, 0.45, t.w * 0.84 + 1.0), pillarMat);
+      rail.position.y = t.y + 0.35;
+      pagoda.add(rail);
+
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          const p = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, t.h, 8), pillarMat);
-          p.position.set(sx * (t.w / 2 + 0.15), t.y + t.h / 2, sz * (t.w * 0.41 + 0.15));
+          const p = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.27, t.h, 8), pillarMat);
+          p.position.set(sx * (t.w / 2 + 0.18), t.y + t.h / 2, sz * (t.w * 0.42 + 0.18));
           pagoda.add(p);
         }
       }
 
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(t.roofR, 2.0, 4), roofMat);
+      // Sweeping double-eave roof
+      const underEave = new THREE.Mesh(new THREE.BoxGeometry(t.roofR * 1.38, 0.28, t.roofR * 1.18), goldMat);
+      underEave.position.y = t.y + t.h + 0.05;
+      pagoda.add(underEave);
+
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(t.roofR, 2.2, 4), roofMat);
       roof.rotation.y = Math.PI / 4;
-      roof.position.y = t.y + t.h + 0.85;
+      roof.position.y = t.y + t.h + 1.05;
       roof.castShadow = true;
       pagoda.add(roof);
     }
 
-    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.38, 2.8, 8), goldMat);
-    spire.position.y = 14.3;
+    // Hanging lanterns on front eaves
+    for (const sx of [-4.2, 4.2]) {
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.36, 8, 8), lanternMat);
+      lantern.position.set(sx, 5.1, 4.6);
+      pagoda.add(lantern);
+    }
+
+    // Golden finial spire
+    const spire = new THREE.Mesh(new THREE.ConeGeometry(0.4, 3.0, 8), goldMat);
+    spire.position.y = 14.9;
     pagoda.add(spire);
     this.group.add(pagoda);
 
-    // Spirit Gathering Meditation Array (Bagua glowing ring)
-    SECT_ARRAY_CENTER.set(0, baseY + 0.28, 12);
+    // Ceremonial Mountain Archway Gate (Paifang / 山门) at South plaza entrance (0, baseY, 20.5)
+    const gate = new THREE.Group();
+    gate.position.set(0, baseY + 0.2, 20.5);
+    for (const gx of [-4.5, -2.2, 2.2, 4.5]) {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.34, 6.2, 8), pillarMat);
+      col.position.set(gx, 3.1, 0);
+      col.castShadow = true;
+      gate.add(col);
+    }
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(10.6, 0.75, 0.9), pillarMat);
+    lintel.position.y = 5.9;
+    gate.add(lintel);
+
+    const gateRoof = new THREE.Mesh(new THREE.ConeGeometry(6.8, 1.5, 4), roofMat);
+    gateRoof.rotation.y = Math.PI / 4;
+    gateRoof.scale.set(1.3, 1, 0.38);
+    gateRoof.position.y = 6.9;
+    gate.add(gateRoof);
+
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.05, 0.22), goldMat);
+    plaque.position.set(0, 5.2, 0.48);
+    gate.add(plaque);
+    this.group.add(gate);
+
+    // Carved Stone Lanterns lining the courtyard
+    const lanternPositions = [[-5.8, 16.5], [5.8, 16.5], [-11, 0], [11, 0]];
+    for (const [lx, lz] of lanternPositions) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.32, 2.2, 6), stoneMat);
+      post.position.set(lx, baseY + 1.2, lz);
+      this.group.add(post);
+
+      const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.32), lanternMat);
+      core.position.set(lx, baseY + 2.55, lz);
+      this.group.add(core);
+
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.65, 0.5, 6), stoneMat);
+      cap.position.set(lx, baseY + 3.0, lz);
+      this.group.add(cap);
+    }
+
+    // Spirit Gathering Meditation Array
+    SECT_ARRAY_CENTER.set(0, baseY + 0.28, 11.5);
     const arrayBase = new THREE.Mesh(
-      new THREE.CylinderGeometry(5.6, 6.0, 0.25, 16),
+      new THREE.CylinderGeometry(5.6, 6.0, 0.25, 20),
       createToonMaterial(0xbac4bc)
     );
     arrayBase.position.set(SECT_ARRAY_CENTER.x, baseY + 0.15, SECT_ARRAY_CENTER.z);
@@ -309,7 +465,7 @@ export class XianxiaWorld {
       this.group.add(orb);
     }
 
-    // Bronze Alchemy Pill Cauldron & Sword Forge at (-7.8, baseY, -1.5)
+    // Bronze Alchemy Pill Cauldron
     const cauldronPos = new THREE.Vector3(-7.8, baseY + 0.25, -1.5);
     const cauldron = new THREE.Group();
     cauldron.position.copy(cauldronPos);
@@ -334,7 +490,7 @@ export class XianxiaWorld {
 
     this.interactables.push({
       id: 'alchemy_cauldron',
-      label: 'Open Alchemy Cauldron & Sword Forge',
+      label: 'Alchemy Cauldron & Sword Forge',
       position: cauldronPos,
       radius: 4.0,
       kind: 'cauldron',
@@ -373,12 +529,19 @@ export class XianxiaWorld {
       kind: 'stele',
     });
 
-    // Stylized pine trees around Jade Mist Peak perimeter
+    // Stylized Pine & Blossoming Peach Spirit Trees framing Jade Mist Peak
     const pinePositions = [
-      [-19, -14], [19, -15], [-21, 8], [22, 6], [-14, 21], [15, 22], [-25, -4], [25, -3],
+      [-19, -14], [19, -15], [-21, 8], [22, 6], [-25, -4], [25, -3],
     ];
     for (const [px, pz] of pinePositions) {
       this.addPineTree(px, pz);
+    }
+
+    const peachPositions = [
+      [-15, 19], [16, 19], [31, 32], [68, 34], [38, 56],
+    ];
+    for (const [px, pz] of peachPositions) {
+      this.addPeachTree(px, pz);
     }
   }
 
@@ -441,10 +604,36 @@ export class XianxiaWorld {
     this.group.add(tree);
   }
 
-  // GPU Instanced bamboo forest: ~115 stalks rendered in just 2 draw calls!
+  private addPeachTree(x: number, z: number): void {
+    const y = getTerrainHeight(x, z, false);
+    const tree = new THREE.Group();
+    tree.position.set(x, y, z);
+
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.42, 4.0, 7), createToonMaterial(0x593d33));
+    trunk.position.y = 2.0;
+    trunk.rotation.z = 0.08;
+    trunk.castShadow = true;
+    tree.add(trunk);
+
+    const blossomMat = createToonMaterial(0xf2a7ba, { emissive: 0x5c2435, emissiveIntensity: 0.14 });
+    const puffs = [
+      [0, 4.6, 0, 2.2],
+      [-1.3, 4.1, 0.7, 1.5],
+      [1.3, 4.3, -0.5, 1.6],
+      [0.3, 5.6, 0.4, 1.35],
+    ];
+    for (const [px, py, pz, r] of puffs) {
+      const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), blossomMat);
+      puff.position.set(px, py, pz);
+      puff.castShadow = true;
+      tree.add(puff);
+    }
+    this.group.add(tree);
+  }
+
   private buildBambooValleyInstanced(): void {
     const stalkGeo = new THREE.CylinderGeometry(0.14, 0.2, 1.0, 6);
-    const canopyGeo = new THREE.ConeGeometry(1.2, 2.3, 6);
+    const canopyGeo = new THREE.ConeGeometry(1.25, 2.4, 6);
     const stalkMat = createToonMaterial(0x4b9e5f);
     const leafMat = createToonMaterial(0x63bd74);
 
@@ -493,6 +682,64 @@ export class XianxiaWorld {
     stalkInst.instanceMatrix.needsUpdate = true;
     canopyInst.instanceMatrix.needsUpdate = true;
     this.group.add(stalkInst, canopyInst);
+  }
+
+  // GPU-instanced lush grass blades (520 tufts = 1 draw call) + mossy boulders (48 rocks = 1 draw call)
+  private buildLushGrassAndRocks(): void {
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    const grassCount = 520;
+    const grassGeo = new THREE.ConeGeometry(0.28, 0.9, 4);
+    const grassMat = createToonMaterial(0x55a874);
+    const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
+    const dummy = new THREE.Object3D();
+
+    let gIdx = 0;
+    for (let i = 0; i < grassCount * 2 && gIdx < grassCount; i++) {
+      const x = (rand() - 0.5) * 230;
+      const z = (rand() - 0.5) * 230;
+      if (Math.hypot(x, z) < 23) continue; // Keep stone plaza clear
+      if (x < -20 && z < 10) continue; // Skip volcanic rift
+      if (Math.hypot(x - 52, z - 44) < 23) continue; // Skip pond
+      const y = getTerrainHeight(x, z, false);
+      const s = 0.7 + rand() * 0.8;
+      dummy.position.set(x, y + 0.4 * s, z);
+      dummy.rotation.set((rand() - 0.5) * 0.25, rand() * Math.PI, (rand() - 0.5) * 0.25);
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      grassInst.setMatrixAt(gIdx++, dummy.matrix);
+    }
+    grassInst.count = gIdx;
+    grassInst.instanceMatrix.needsUpdate = true;
+    this.group.add(grassInst);
+
+    // Sculpted mossy boulders
+    const rockCount = 48;
+    const rockGeo = new THREE.DodecahedronGeometry(1.4, 0);
+    const rockMat = createToonMaterial(0x6e7d7b);
+    const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, rockCount);
+    let rIdx = 0;
+    for (let i = 0; i < rockCount * 2 && rIdx < rockCount; i++) {
+      const x = (rand() - 0.5) * 220;
+      const z = (rand() - 0.5) * 220;
+      if (Math.hypot(x, z) < 25) continue;
+      const y = getTerrainHeight(x, z, false);
+      const sx = 0.8 + rand() * 1.4;
+      const sy = 0.55 + rand() * 0.9;
+      const sz = 0.8 + rand() * 1.3;
+      dummy.position.set(x, y + sy * 0.55, z);
+      dummy.rotation.set(rand(), rand() * Math.PI, rand());
+      dummy.scale.set(sx, sy, sz);
+      dummy.updateMatrix();
+      rockInst.setMatrixAt(rIdx++, dummy.matrix);
+    }
+    rockInst.count = rIdx;
+    rockInst.instanceMatrix.needsUpdate = true;
+    this.group.add(rockInst);
   }
 
   private buildCrimsonRift(): void {
@@ -575,7 +822,7 @@ export class XianxiaWorld {
 
     this.interactables.push({
       id: 'secret_realm_enter',
-      label: 'Enter Celestial Sword Secret Realm',
+      label: 'Enter Celestial Sword Realm',
       position: new THREE.Vector3(SECT_PORTAL_POS.x, py + 1.5, SECT_PORTAL_POS.z),
       radius: 5.0,
       kind: 'portal_enter',
@@ -608,10 +855,10 @@ export class XianxiaWorld {
 
   private buildFloatingIslands(): void {
     const islandSpecs = [
-      { x: -42, y: 34, z: 38, r: 9.5 },
-      { x: 48, y: 38, z: -18, r: 11.0 },
-      { x: 10, y: 46, z: -62, r: 10.0 },
-      { x: -34, y: 42, z: -8, r: 8.5 },
+      { x: -42, y: 34, z: 38, r: 9.5, hasWaterfall: false },
+      { x: 48, y: 38, z: -18, r: 11.0, hasWaterfall: true },
+      { x: 10, y: 46, z: -62, r: 10.0, hasWaterfall: false },
+      { x: -34, y: 42, z: -8, r: 8.5, hasWaterfall: false },
     ];
     const rockMat = createToonMaterial(0x6c7c7d);
     const grassMat = createToonMaterial(0x5ba37d);
@@ -636,10 +883,24 @@ export class XianxiaWorld {
       lantern.position.y = 3.2;
       g.add(lantern);
 
+      // Shimmering Celestial Waterfall pouring from the island
+      if (spec.hasWaterfall) {
+        this.waterfallMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(1.1, 1.8, 38, 8, 1, true),
+          new THREE.MeshBasicMaterial({
+            color: 0x8ef0f7,
+            transparent: true,
+            opacity: 0.55,
+            side: THREE.DoubleSide,
+          })
+        );
+        this.waterfallMesh.position.set(spec.r * 0.85, -18.5, 0);
+        g.add(this.waterfallMesh);
+      }
+
       this.group.add(g);
       this.floatingIslands.push({ mesh: g, baseY: spec.y, phase: idx * 1.6 });
 
-      // Rare Spirit Herb atop each floating sky island to reward Sword Flight!
       this.createHerbNode(
         idx % 2 === 0 ? 'azure_lotus' : 'starlight_core',
         new THREE.Vector3(spec.x + 2.5, spec.y + 1.35, spec.z)
@@ -652,8 +913,8 @@ export class XianxiaWorld {
     arena.position.copy(SECRET_REALM_CENTER);
 
     const floor = new THREE.Mesh(
-      new THREE.CylinderGeometry(SECRET_REALM_RADIUS, SECRET_REALM_RADIUS * 0.85, 3.2, 24),
-      createToonMaterial(0x475e70)
+      new THREE.CylinderGeometry(SECRET_REALM_RADIUS, SECRET_REALM_RADIUS * 0.85, 3.2, 28),
+      createToonMaterial(0x475e70, { map: getPlazaTileTexture() })
     );
     floor.position.y = -1.6;
     floor.receiveShadow = true;
@@ -706,7 +967,7 @@ export class XianxiaWorld {
   }
 
   private buildClouds(): void {
-    const cloudMat = createToonMaterial(0xf7f5ef, { transparent: true, opacity: 0.85 });
+    const cloudMat = createToonMaterial(0xf7f5ef, { transparent: true, opacity: 0.84 });
     const puffGeo = new THREE.DodecahedronGeometry(3.8, 0);
     const totalPuffs = 14 * 3;
     const inst = new THREE.InstancedMesh(puffGeo, cloudMat, totalPuffs);
@@ -808,11 +1069,17 @@ export class XianxiaWorld {
     return node;
   }
 
-  public update(dt: number, elapsed: number): void {
+  public update(dt: number, elapsed: number, playerPos?: THREE.Vector3): void {
+    if (this.skyDome && playerPos) {
+      this.skyDome.position.copy(playerPos);
+    }
     if (this.arrayRing) this.arrayRing.rotation.z = elapsed * 0.45;
     if (this.cauldronFlame) {
       this.cauldronFlame.rotation.y = elapsed * 2.1;
       this.cauldronFlame.position.y = 2.15 + Math.sin(elapsed * 4) * 0.12;
+    }
+    if (this.waterfallMesh) {
+      (this.waterfallMesh.material as THREE.MeshBasicMaterial).opacity = 0.45 + Math.sin(elapsed * 5) * 0.1;
     }
 
     for (const ring of this.portalRings) {
@@ -821,11 +1088,6 @@ export class XianxiaWorld {
 
     for (const isl of this.floatingIslands) {
       isl.mesh.position.y = isl.baseY + Math.sin(elapsed * 0.55 + isl.phase) * 1.4;
-    }
-
-    for (const c of this.clouds) {
-      c.position.x += dt * 0.85;
-      if (c.position.x > 145) c.position.x = -145;
     }
 
     if (this.qiMotes) {
