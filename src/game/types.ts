@@ -1,4 +1,4 @@
-export type BiomeId = 'sect' | 'bamboo' | 'rift' | 'ruins' | 'secret_realm';
+export type BiomeId = 'sect' | 'bamboo' | 'rift' | 'ruins' | 'karst' | 'frost' | 'secret_realm';
 
 export interface BiomeInfo {
   id: BiomeId;
@@ -18,7 +18,7 @@ export const BIOMES: Record<BiomeId, BiomeInfo> = {
     qiMultiplier: 1.5,
     skyColor: 0x9ec7cf,
     fogColor: 0xbddad9,
-    fogDensity: 0.0046,
+    fogDensity: 0.0042,
   },
   bamboo: {
     id: 'bamboo',
@@ -27,16 +27,16 @@ export const BIOMES: Record<BiomeId, BiomeInfo> = {
     qiMultiplier: 1.25,
     skyColor: 0x8ec2b8,
     fogColor: 0xaad4c6,
-    fogDensity: 0.0054,
+    fogDensity: 0.0048,
   },
   rift: {
     id: 'rift',
     name: 'Crimson Demon Rift',
     cnName: '赤魔裂谷',
-    qiMultiplier: 1.75,
+    qiMultiplier: 1.8,
     skyColor: 0x6e423e,
     fogColor: 0x874e47,
-    fogDensity: 0.006,
+    fogDensity: 0.0052,
   },
   ruins: {
     id: 'ruins',
@@ -45,7 +45,25 @@ export const BIOMES: Record<BiomeId, BiomeInfo> = {
     qiMultiplier: 1.9,
     skyColor: 0x7e9db8,
     fogColor: 0x9fb8cc,
-    fogDensity: 0.005,
+    fogDensity: 0.0046,
+  },
+  karst: {
+    id: 'karst',
+    name: 'Cloud-Sea Karst Peaks',
+    cnName: '云海仙峰',
+    qiMultiplier: 2.1,
+    skyColor: 0x89b8cc,
+    fogColor: 0xb7d9e3,
+    fogDensity: 0.004,
+  },
+  frost: {
+    id: 'frost',
+    name: 'Frost Spirit Peaks',
+    cnName: '玄冰雪域',
+    qiMultiplier: 2.2,
+    skyColor: 0x9ab8d4,
+    fogColor: 0xc9dfed,
+    fogDensity: 0.0042,
   },
   secret_realm: {
     id: 'secret_realm',

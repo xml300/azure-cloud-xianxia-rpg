@@ -56,6 +56,7 @@ export class GameEngine {
     left: false,
     right: false,
     jump: false,
+    descend: false,
     dodge: false,
     analogX: 0,
     analogY: 0,
@@ -113,6 +114,7 @@ export class GameEngine {
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
 
     this.sound = new SoundEngine();
     this.vfx = new VfxSystem(this.scene);
@@ -468,6 +470,9 @@ export class GameEngine {
           if (!this.input.jump) this.player.triggerJump();
           this.input.jump = true;
           break;
+        case 'ControlLeft': case 'ControlRight': case 'KeyZ':
+          this.input.descend = true;
+          break;
         case 'ShiftLeft': case 'ShiftRight':
           if (!this.input.dodge) {
             this.triggerSkillByName('dodge');
@@ -496,6 +501,7 @@ export class GameEngine {
         case 'KeyA': case 'ArrowLeft': this.input.left = false; break;
         case 'KeyD': case 'ArrowRight': this.input.right = false; break;
         case 'Space': this.input.jump = false; break;
+        case 'ControlLeft': case 'ControlRight': case 'KeyZ': this.input.descend = false; break;
         case 'ShiftLeft': case 'ShiftRight': this.input.dodge = false; break;
       }
     });
@@ -733,7 +739,13 @@ export class GameEngine {
     this.elapsed += dt;
 
     this.pollGamepad(dt);
-    this.world.update(dt, this.elapsed, this.player.position);
+    this.world.update(dt, this.elapsed, this.player.position, this.player.inSecretRealm);
+
+    // Keep directional sunlight shadow frustum centered on player across infinite coordinates
+    const snapX = Math.floor(this.player.position.x / 4) * 4;
+    const snapZ = Math.floor(this.player.position.z / 4) * 4;
+    this.sunLight.position.set(snapX + 55, this.player.position.y + 85, snapZ + 42);
+    this.sunLight.target.position.set(snapX, this.player.position.y, snapZ);
 
     if (!this.started) {
       const ang = this.elapsed * 0.14;

@@ -11,7 +11,6 @@ import {
 } from './types';
 import { createToonMaterial } from './toon';
 import {
-  WORLD_HALF_SIZE,
   SECRET_REALM_CENTER,
   SECRET_REALM_RADIUS,
   getTerrainHeight,
@@ -24,6 +23,7 @@ export interface PlayerInput {
   left: boolean;
   right: boolean;
   jump: boolean;
+  descend: boolean;
   dodge: boolean;
   analogX: number;
   analogY: number;
@@ -593,69 +593,79 @@ export class CultivatorPlayer {
       this.qi = Math.min(this.maxQi, this.qi + dt * 6.0 * qiMultiplier);
     }
 
-    // Locomotion & Flight 2.0 Physics
+    // Locomotion & Sword Flight 3.0 (Exponential Frame-Rate-Independent Smoothing)
     if (this.dodgeTimer > 0) {
       this.dodgeTimer -= dt;
       this.position.addScaledVector(this.dodgeDir, 30 * dt);
     } else if (this.isFlying) {
       const boostMult = this.isBoosting ? 1.85 : 1.0;
       const flySpeed = this.effectiveFlightSpeed * boostMult;
-      const steerDir = moveDir.lengthSq() > 0.01 ? moveDir : this.isBoosting ? this.getForwardVector(this._fwd) : moveDir;
+      const hasInput = moveDir.lengthSq() > 0.01;
+      const steerDir = hasInput ? moveDir : this.isBoosting ? this.getForwardVector(this._fwd) : moveDir;
 
-      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, steerDir.x * flySpeed, dt * 5.2);
-      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, steerDir.z * flySpeed, dt * 5.2);
+      const targetVx = steerDir.x * flySpeed;
+      const targetVz = steerDir.z * flySpeed;
+      this.velocity.x = damp(this.velocity.x, targetVx, 5.5, dt);
+      this.velocity.z = damp(this.velocity.z, targetVz, 5.5, dt);
 
-      // Pitch-aligned 3D flight when moving forward + Space ascend / dive
+      // Neutral smooth level hover by default; Space ascends, Ctrl/Alt descends
       let targetVy = 0;
-      if (input.jump) {
-        targetVy = 15.5;
-      } else if (steerDir.lengthSq() > 0.02) {
-        // Look up (small pitch) -> gently climb; look down (high pitch) -> glide downward
-        const pitchDelta = 0.28 - this.cameraPitch;
-        targetVy = THREE.MathUtils.clamp(pitchDelta * flySpeed * 1.15, -14, 15);
+      if (input.jump) targetVy = 18.0;
+      else if (input.descend) targetVy = -16.0;
+
+      // Gentle terrain-skimming cushion (prevents harsh ground snapping over hills)
+      const groundAhead = getTerrainHeight(
+        this.position.x + this.velocity.x * 0.18,
+        this.position.z + this.velocity.z * 0.18,
+        this.inSecretRealm
+      );
+      const desiredMinAlt = groundAhead + 3.4;
+      if (this.position.y < desiredMinAlt && !input.descend) {
+        const cushionPush = (desiredMinAlt - this.position.y) * 6.5;
+        targetVy = Math.max(targetVy, Math.min(20, cushionPush));
       }
-      this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, targetVy, dt * 5.0);
+
+      this.velocity.y = damp(this.velocity.y, targetVy, 6.2, dt);
       this.position.addScaledVector(this.velocity, dt);
 
-      if (steerDir.lengthSq() > 0.01) {
+      if (hasInput || this.isBoosting) {
         const targetYaw = Math.atan2(steerDir.x, steerDir.z);
         const yawDiff = normalizeAngle(targetYaw - this.facingYaw);
-        this.facingYaw = lerpAngle(this.facingYaw, targetYaw, dt * 8.5);
-        // Smooth banking roll into turns & pitch with climb/dive
-        this.flightRoll = THREE.MathUtils.lerp(this.flightRoll, THREE.MathUtils.clamp(-yawDiff * 0.9, -0.52, 0.52), dt * 7);
-        this.flightPitch = THREE.MathUtils.lerp(this.flightPitch, THREE.MathUtils.clamp(-this.velocity.y * 0.024, -0.35, 0.38), dt * 6);
+        this.facingYaw = dampAngle(this.facingYaw, targetYaw, 8.5, dt);
+        this.flightRoll = damp(this.flightRoll, THREE.MathUtils.clamp(-yawDiff * 0.65, -0.42, 0.42), 6.5, dt);
+        this.flightPitch = damp(this.flightPitch, THREE.MathUtils.clamp(-this.velocity.y * 0.016, -0.26, 0.28), 6.0, dt);
       } else {
-        this.flightRoll = THREE.MathUtils.lerp(this.flightRoll, 0, dt * 6);
-        this.flightPitch = THREE.MathUtils.lerp(this.flightPitch, 0, dt * 6);
+        this.flightRoll = damp(this.flightRoll, 0, 6.0, dt);
+        this.flightPitch = damp(this.flightPitch, 0, 6.0, dt);
       }
 
-      // Emit streaming Qi sparks from the flying sword
       this.trailAccum += dt;
-      const emitInterval = this.isBoosting ? 0.02 : 0.055;
+      const emitInterval = this.isBoosting ? 0.022 : 0.06;
       if (this.trailAccum >= emitInterval) {
         this.trailAccum = 0;
         vfx.spawnTrailSpark(
           this.position.clone().add(new THREE.Vector3(0, 0.35, 0)),
           this.velocity,
           this.isBoosting ? 0xfff0b3 : this.dao.accentColor,
-          this.isBoosting ? 1.15 : 0.78
+          this.isBoosting ? 1.1 : 0.72
         );
       }
     } else if (!this.isMeditating) {
-      this.flightRoll = THREE.MathUtils.lerp(this.flightRoll, 0, dt * 8);
-      this.flightPitch = THREE.MathUtils.lerp(this.flightPitch, 0, dt * 8);
+      this.flightRoll = damp(this.flightRoll, 0, 8.0, dt);
+      this.flightPitch = damp(this.flightPitch, 0, 8.0, dt);
 
-      const walkSpeed = 12.0;
-      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * walkSpeed, dt * 10);
-      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * walkSpeed, dt * 10);
+      const walkSpeed = 12.2;
+      this.velocity.x = damp(this.velocity.x, moveDir.x * walkSpeed, 11.0, dt);
+      this.velocity.z = damp(this.velocity.z, moveDir.z * walkSpeed, 11.0, dt);
       this.velocity.y -= 28 * dt;
       this.position.addScaledVector(this.velocity, dt);
 
       if (moveDir.lengthSq() > 0.01) {
-        this.facingYaw = lerpAngle(this.facingYaw, Math.atan2(moveDir.x, moveDir.z), dt * 12);
+        this.facingYaw = dampAngle(this.facingYaw, Math.atan2(moveDir.x, moveDir.z), 12.0, dt);
       }
     }
 
+    // Only clamp inside the Secret Realm arena; overworld is truly infinite!
     if (this.inSecretRealm) {
       const dx = this.position.x - SECRET_REALM_CENTER.x;
       const dz = this.position.z - SECRET_REALM_CENTER.z;
@@ -666,16 +676,12 @@ export class CultivatorPlayer {
         this.position.x = SECRET_REALM_CENTER.x + dx * scale;
         this.position.z = SECRET_REALM_CENTER.z + dz * scale;
       }
-    } else {
-      const limit = WORLD_HALF_SIZE - 8;
-      this.position.x = THREE.MathUtils.clamp(this.position.x, -limit, limit);
-      this.position.z = THREE.MathUtils.clamp(this.position.z, -limit, limit);
     }
 
     const groundY = getTerrainHeight(this.position.x, this.position.z, this.inSecretRealm);
-    const minY = this.isFlying ? groundY + 1.2 : groundY;
-    if (this.position.y <= minY) {
-      this.position.y = minY;
+    const minY = this.isFlying ? groundY + 1.4 : groundY;
+    if (this.position.y < minY) {
+      this.position.y = this.isFlying ? damp(this.position.y, minY, 16, dt) : minY;
       this.velocity.y = Math.max(0, this.velocity.y);
       if (!this.isFlying) {
         this.grounded = true;
@@ -685,7 +691,7 @@ export class CultivatorPlayer {
       this.grounded = false;
     }
 
-    const maxY = this.inSecretRealm ? SECRET_REALM_CENTER.y + 44 : 92;
+    const maxY = this.inSecretRealm ? SECRET_REALM_CENTER.y + 46 : 160;
     if (this.position.y > maxY) {
       this.position.y = maxY;
       this.velocity.y = Math.min(0, this.velocity.y);
@@ -694,7 +700,6 @@ export class CultivatorPlayer {
     this.group.position.copy(this.position);
     this.group.rotation.set(this.flightPitch, this.facingYaw, this.flightRoll, 'YXZ');
 
-    // Dao Halo gentle spin
     this.daoHalo.rotation.z = elapsed * 1.2;
     this.daoHalo.scale.setScalar(0.95 + Math.sin(elapsed * 3) * 0.06);
 
@@ -703,14 +708,14 @@ export class CultivatorPlayer {
       this.bodyGroup.position.y = 0.28 + Math.sin(elapsed * 2.5) * 0.12;
       this.bodyGroup.rotation.x = 0;
     } else if (this.isFlying) {
-      this.bodyGroup.position.y = 0.36 + Math.sin(elapsed * 3.5) * 0.07;
-      this.bodyGroup.rotation.x = Math.min(0.28, horizSpeed * 0.009);
+      this.bodyGroup.position.y = 0.36 + Math.sin(elapsed * 3.0) * 0.06;
+      this.bodyGroup.rotation.x = Math.min(0.24, horizSpeed * 0.007);
     } else {
       this.bodyGroup.position.y = this.grounded && horizSpeed > 1 ? Math.abs(Math.sin(elapsed * 11)) * 0.1 : 0;
       this.bodyGroup.rotation.x = 0;
     }
 
-    this.ribbonMesh.rotation.x = 0.25 + Math.min(0.85, horizSpeed * 0.038) + Math.sin(elapsed * 8) * 0.08;
+    this.ribbonMesh.rotation.x = 0.25 + Math.min(0.85, horizSpeed * 0.035) + Math.sin(elapsed * 8) * 0.08;
 
     this.flightTrail.visible = this.isFlying;
     if (this.isFlying) {
@@ -747,17 +752,29 @@ export class CultivatorPlayer {
   }
 
   public updateCamera(camera: THREE.PerspectiveCamera, dt: number, shakeIntensity = 0): void {
-    // Dynamic FOV widening during Sonic Sword Boost
-    const targetFov = this.isBoosting ? 69 : this.isFlying ? 62 : 58;
-    if (Math.abs(camera.fov - targetFov) > 0.1) {
-      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, dt * 6);
+    const targetFov = this.isBoosting ? 67 : this.isFlying ? 61 : 58;
+    if (Math.abs(camera.fov - targetFov) > 0.08) {
+      camera.fov = damp(camera.fov, targetFov, 5.5, dt);
       camera.updateProjectionMatrix();
     }
 
-    this._camTarget.set(this.position.x, this.position.y + 1.85, this.position.z);
+    // Smoothly track target with exponential damping (eliminates flight micro-stutter)
+    const desiredTargetX = this.position.x;
+    const desiredTargetY = this.position.y + 1.85;
+    const desiredTargetZ = this.position.z;
+    if (this._camTarget.lengthSq() === 0) {
+      this._camTarget.set(desiredTargetX, desiredTargetY, desiredTargetZ);
+    } else {
+      const k = 1 - Math.exp(-18 * dt);
+      this._camTarget.x += (desiredTargetX - this._camTarget.x) * k;
+      this._camTarget.y += (desiredTargetY - this._camTarget.y) * k;
+      this._camTarget.z += (desiredTargetZ - this._camTarget.z) * k;
+    }
 
-    const horizDist = Math.cos(this.cameraPitch) * this.cameraDistance;
-    const vertDist = Math.sin(this.cameraPitch) * this.cameraDistance;
+    const speedPull = this.isBoosting ? 2.4 : this.isFlying ? 1.1 : 0;
+    const dist = this.cameraDistance + speedPull;
+    const horizDist = Math.cos(this.cameraPitch) * dist;
+    const vertDist = Math.sin(this.cameraPitch) * dist;
 
     this._camDesired.set(
       this._camTarget.x + Math.sin(this.cameraYaw) * horizDist,
@@ -765,10 +782,11 @@ export class CultivatorPlayer {
       this._camTarget.z + Math.cos(this.cameraYaw) * horizDist
     );
 
-    const camGround = getTerrainHeight(this._camDesired.x, this._camDesired.z, this.inSecretRealm) + 1.2;
+    const camGround = getTerrainHeight(this._camDesired.x, this._camDesired.z, this.inSecretRealm) + 1.4;
     if (this._camDesired.y < camGround) this._camDesired.y = camGround;
 
-    camera.position.lerp(this._camDesired, Math.min(1, dt * 14));
+    const camAlpha = 1 - Math.exp(-15 * dt);
+    camera.position.lerp(this._camDesired, camAlpha);
     if (shakeIntensity > 0.01) {
       camera.position.x += (Math.random() - 0.5) * shakeIntensity;
       camera.position.y += (Math.random() - 0.5) * shakeIntensity;
@@ -777,12 +795,16 @@ export class CultivatorPlayer {
   }
 }
 
+function damp(a: number, b: number, lambda: number, dt: number): number {
+  return THREE.MathUtils.lerp(a, b, 1 - Math.exp(-lambda * dt));
+}
+
 function normalizeAngle(a: number): number {
   let r = ((a + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (r < -Math.PI) r += Math.PI * 2;
   return r;
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
-  return a + normalizeAngle(b - a) * Math.min(1, t);
+function dampAngle(a: number, b: number, lambda: number, dt: number): number {
+  return a + normalizeAngle(b - a) * (1 - Math.exp(-lambda * dt));
 }

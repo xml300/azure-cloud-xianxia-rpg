@@ -17,9 +17,9 @@ import { TribulationSystem } from './tribulation';
 import {
   XianxiaWorld,
   SECT_PORTAL_POS,
-  WORLD_HALF_SIZE,
   SECRET_REALM_CENTER,
   SECRET_REALM_RADIUS,
+  getBiomeAt,
 } from './world';
 
 export class GameUI {
@@ -521,53 +521,81 @@ export class GameUI {
       return;
     }
 
-    ctx.fillStyle = '#1d362d';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#3d2424';
-    ctx.fillRect(0, 0, w * 0.45, h * 0.55);
-    ctx.fillStyle = '#243542';
-    ctx.fillRect(w * 0.55, 0, w * 0.45, h * 0.44);
+    // Player-centered infinite biome radar (±115m radius)
+    const radarRange = 115;
+    const grid = 16;
+    const cell = w / grid;
+    const biomeColors: Record<BiomeId, string> = {
+      sect: '#2d5c4d',
+      bamboo: '#1e3a2f',
+      rift: '#422322',
+      ruins: '#263846',
+      karst: '#274a4d',
+      frost: '#4b6b80',
+      secret_realm: '#182836',
+    };
 
-    ctx.fillStyle = '#2d574a';
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, 17, 0, Math.PI * 2);
-    ctx.fill();
+    for (let gx = 0; gx < grid; gx++) {
+      for (let gz = 0; gz < grid; gz++) {
+        const wx = player.position.x + ((gx + 0.5) / grid - 0.5) * radarRange * 2;
+        const wz = player.position.z + ((gz + 0.5) / grid - 0.5) * radarRange * 2;
+        ctx.fillStyle = biomeColors[getBiomeAt(wx, wz, false)];
+        ctx.fillRect(gx * cell, gz * cell, cell + 0.6, cell + 0.6);
+      }
+    }
 
-    const toMap = (x: number, z: number) => ({
-      x: ((x + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * w,
-      y: ((z + WORLD_HALF_SIZE) / (WORLD_HALF_SIZE * 2)) * h,
+    const toRadar = (x: number, z: number) => ({
+      x: w / 2 + ((x - player.position.x) / radarRange) * (w / 2),
+      y: h / 2 + ((z - player.position.z) / radarRange) * (h / 2),
     });
 
-    const sectP = toMap(0, 0);
-    ctx.fillStyle = '#e5bc69';
+    // Sect home marker (clamped to radar rim as compass pip if far away)
+    const dxSect = -player.position.x;
+    const dzSect = -player.position.z;
+    const distSect = Math.hypot(dxSect, dzSect);
+    const sectR = Math.min(w * 0.44, (distSect / radarRange) * (w / 2));
+    const sectAng = Math.atan2(dzSect, dxSect);
+    ctx.fillStyle = '#f0c96b';
     ctx.beginPath();
-    ctx.arc(sectP.x, sectP.y, 3.2, 0, Math.PI * 2);
+    ctx.arc(w / 2 + Math.cos(sectAng) * sectR, h / 2 + Math.sin(sectAng) * sectR, 3.8, 0, Math.PI * 2);
     ctx.fill();
 
-    const portalP = toMap(SECT_PORTAL_POS.x, SECT_PORTAL_POS.z);
+    // Nearby Portals
     ctx.fillStyle = '#69b5de';
-    ctx.beginPath();
-    ctx.arc(portalP.x, portalP.y, 3.6, 0, Math.PI * 2);
-    ctx.fill();
+    for (const pt of world.interactables) {
+      if (pt.kind !== 'portal_enter') continue;
+      const p = toRadar(pt.position.x, pt.position.z);
+      if (p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= h) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
 
+    // Nearby Herbs
     ctx.fillStyle = '#59c4ac';
     for (const herb of world.herbs) {
       if (herb.collected) continue;
-      const p = toMap(herb.position.x, herb.position.z);
-      ctx.fillRect(p.x - 1.2, p.y - 1.2, 2.4, 2.4);
+      const p = toRadar(herb.position.x, herb.position.z);
+      if (p.x >= 2 && p.x <= w - 2 && p.y >= 2 && p.y <= h - 2) {
+        ctx.fillRect(p.x - 1.3, p.y - 1.3, 2.6, 2.6);
+      }
     }
 
+    // Nearby Enemies
     for (const enemy of combat.enemies) {
       if (!enemy.alive || enemy.inSecretRealm) continue;
-      const p = toMap(enemy.position.x, enemy.position.z);
-      ctx.fillStyle = enemy.isBoss ? '#ff9d47' : '#e36a5b';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, enemy.isBoss ? 3.5 : 2.1, 0, Math.PI * 2);
-      ctx.fill();
+      const p = toRadar(enemy.position.x, enemy.position.z);
+      if (p.x >= 2 && p.x <= w - 2 && p.y >= 2 && p.y <= h - 2) {
+        ctx.fillStyle = enemy.isBoss ? '#ff9d47' : '#e36a5b';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, enemy.isBoss ? 3.8 : 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
-    const pp = toMap(player.position.x, player.position.z);
-    this.drawPlayerArrow(ctx, pp.x, pp.y, player.facingYaw);
+    // Player always centered on infinite radar
+    this.drawPlayerArrow(ctx, w / 2, h / 2, player.facingYaw);
   }
 
   private drawPlayerArrow(ctx: CanvasRenderingContext2D, x: number, y: number, yaw: number): void {

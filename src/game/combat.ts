@@ -1312,6 +1312,28 @@ export class CombatSystem {
 
       if (enemy.inSecretRealm !== player.inSecretRealm) continue;
 
+      // Infinite world dynamic enemy streaming: relocate far-behind overworld foes ahead of player
+      if (!player.inSecretRealm && !enemy.isBoss) {
+        const distToPlayer = Math.hypot(
+          enemy.position.x - player.position.x,
+          enemy.position.z - player.position.z
+        );
+        if (distToPlayer > 140) {
+          const ang = player.cameraYaw + Math.PI + (Math.random() - 0.5) * 1.9;
+          const dist = 55 + Math.random() * 55;
+          const nx = player.position.x + Math.sin(ang) * dist;
+          const nz = player.position.z + Math.cos(ang) * dist;
+          if (Math.hypot(nx, nz) > 40) {
+            const ny = getTerrainHeight(nx, nz, false);
+            enemy.position.set(nx, ny, nz);
+            enemy.homePos.set(nx, ny, nz);
+            enemy.hp = enemy.maxHp;
+            enemy.velocity.set(0, 0, 0);
+            enemy.mesh.position.copy(enemy.position);
+          }
+        }
+      }
+
       if (enemy.hitFlashTimer > 0) {
         enemy.hitFlashTimer -= dt;
         enemy.mesh.scale.setScalar(1.06);
