@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createToonMaterial } from './toon';
 import { CultivatorPlayer } from './player';
 import { SoundEngine } from './audio';
+import { VfxSystem } from './vfx';
 import {
   getTerrainHeight,
   SECRET_REALM_CENTER,
@@ -31,6 +32,7 @@ export interface EnemyEntity {
   attackCooldown: number;
   hitFlashTimer: number;
   stunTimer: number;
+  slowTimer: number;
   burnTimer: number;
   burnTickTimer: number;
   burnDps: number;
@@ -65,6 +67,27 @@ interface ActiveDomain {
   mesh: THREE.Group;
 }
 
+interface SpatialRift {
+  center: THREE.Vector3;
+  radius: number;
+  life: number;
+  tickTimer: number;
+  mesh: THREE.Group;
+}
+
+interface SamsaraWheel {
+  life: number;
+  tickTimer: number;
+  mesh: THREE.Group;
+}
+
+interface MirageClone {
+  angleOffset: number;
+  life: number;
+  fireTimer: number;
+  mesh: THREE.Group;
+}
+
 interface VfxItem {
   mesh: THREE.Object3D;
   life: number;
@@ -81,6 +104,7 @@ export interface CombatCallbacks {
 
 export class CombatSystem {
   public enemies: EnemyEntity[] = [];
+  public timeStopTimer = 0;
   public skillCooldowns: Record<string, number> = {
     basic: 0,
     slash: 0,
@@ -89,6 +113,7 @@ export class CombatSystem {
     thunder: 0,
     phoenix: 0,
     domain: 0,
+    dao_art: 0,
   };
   public readonly maxCooldowns: Record<string, number> = {
     basic: 0.32,
@@ -98,20 +123,27 @@ export class CombatSystem {
     thunder: 8.5,
     phoenix: 7.5,
     domain: 14.0,
+    dao_art: 10.0,
   };
 
   private scene: THREE.Scene;
   private sound: SoundEngine;
+  private vfxSys: VfxSystem;
   private callbacks: CombatCallbacks;
   private projectiles: Projectile[] = [];
   private domains: ActiveDomain[] = [];
+  private rifts: SpatialRift[] = [];
+  private wheels: SamsaraWheel[] = [];
+  private clones: MirageClone[] = [];
+  private chronoMesh: THREE.Group | null = null;
   private vfx: VfxItem[] = [];
   private comboStep = 0;
   private comboResetTimer = 0;
   private nextEnemyId = 1;
 
-  // Shared GPU geometries & materials to eliminate per-cast allocations
+  // Shared GPU geometries & materials
   private geoCrescent = new THREE.TorusGeometry(1.35, 0.16, 6, 16, Math.PI * 0.85);
+  private geoGiantCrescent = new THREE.TorusGeometry(3.2, 0.28, 6, 20, Math.PI * 0.9);
   private geoBlade = new THREE.ConeGeometry(0.14, 1.5, 5);
   private geoFeather = new THREE.ConeGeometry(0.28, 1.7, 5);
   private geoOrb = new THREE.SphereGeometry(0.32, 8, 8);
@@ -127,9 +159,10 @@ export class CombatSystem {
   private matVenom = new THREE.MeshBasicMaterial({ color: 0x62db6e });
   private matBossBeam = new THREE.MeshBasicMaterial({ color: 0xff9366 });
 
-  constructor(scene: THREE.Scene, sound: SoundEngine, callbacks: CombatCallbacks) {
+  constructor(scene: THREE.Scene, sound: SoundEngine, vfxSys: VfxSystem, callbacks: CombatCallbacks) {
     this.scene = scene;
     this.sound = sound;
+    this.vfxSys = vfxSys;
     this.callbacks = callbacks;
     this.geoBlastRing.rotateX(-Math.PI / 2);
     this.geoLotusRing.rotateX(-Math.PI / 2);
@@ -137,7 +170,6 @@ export class CombatSystem {
   }
 
   private spawnWorldEnemies(): void {
-    // Bamboo Valley Spirit Wolves
     const wolves: [number, number][] = [
       [34, 34], [46, 22], [18, 56], [-14, 48], [72, 36], [28, 82],
     ];
@@ -145,7 +177,6 @@ export class CombatSystem {
       this.spawnEnemy('wolf', new THREE.Vector3(x, getTerrainHeight(x, z, false), z), false);
     }
 
-    // Bamboo Venom Serpents (Lotus Pond & Deep Bamboo)
     const serpents: [number, number][] = [
       [36, 54], [64, 62], [44, 72], [-22, 74],
     ];
@@ -153,7 +184,6 @@ export class CombatSystem {
       this.spawnEnemy('serpent', new THREE.Vector3(x, getTerrainHeight(x, z, false), z), false);
     }
 
-    // Corrupted Rogue Cultivators (Ruins & Border)
     const rogues: [number, number][] = [
       [48, -36], [78, -42], [58, -82], [-28, 28], [88, -68],
     ];
@@ -161,7 +191,6 @@ export class CombatSystem {
       this.spawnEnemy('cultivator', new THREE.Vector3(x, getTerrainHeight(x, z, false), z), false);
     }
 
-    // Crimson Magma Golems (Crimson Demon Rift)
     const golems: [number, number][] = [
       [-48, -34], [-68, -52], [-46, -64], [-80, -38],
     ];
@@ -169,7 +198,6 @@ export class CombatSystem {
       this.spawnEnemy('golem', new THREE.Vector3(x, getTerrainHeight(x, z, false), z), false);
     }
 
-    // Abyssal Flame Fiends (Deep Crimson Rift)
     const fiends: [number, number][] = [
       [-58, -78], [-82, -56], [-64, -26],
     ];
@@ -177,14 +205,12 @@ export class CombatSystem {
       this.spawnEnemy('fiend', new THREE.Vector3(x, getTerrainHeight(x, z, false), z), false);
     }
 
-    // World Boss: Heavenly Demon Lord in Deep Crimson Rift
     this.spawnEnemy(
       'demon_lord',
       new THREE.Vector3(-88, getTerrainHeight(-88, -76, false), -76),
       false
     );
 
-    // Secret Realm Boss: Ancient Sword Remnant
     this.spawnEnemy(
       'boss',
       new THREE.Vector3(SECRET_REALM_CENTER.x, SECRET_REALM_CENTER.y, SECRET_REALM_CENTER.z - 10),
@@ -214,12 +240,10 @@ export class CombatSystem {
       body.position.y = 0.78;
       body.castShadow = true;
       group.add(body);
-
       const head = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.85, 6), createToonMaterial(0x639e98));
       head.rotation.x = Math.PI / 2;
       head.position.set(0, 1.05, 0.98);
       group.add(head);
-
       const tail = new THREE.Mesh(
         new THREE.ConeGeometry(0.22, 0.9, 5),
         createToonMaterial(0x88e6d1, { emissive: 0x2e8c78, emissiveIntensity: 0.45 })
@@ -244,12 +268,10 @@ export class CombatSystem {
       coil.rotation.x = Math.PI / 2;
       coil.position.y = 0.35;
       group.add(coil);
-
       const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 1.4, 7), createToonMaterial(0x4cb873));
       neck.position.set(0, 1.0, 0.2);
       neck.rotation.x = 0.25;
       group.add(neck);
-
       const hood = new THREE.Mesh(
         new THREE.ConeGeometry(0.45, 0.65, 6),
         createToonMaterial(0x74eb88, { emissive: 0x247838, emissiveIntensity: 0.4 })
@@ -274,15 +296,12 @@ export class CombatSystem {
       robe.position.y = 0.92;
       robe.castShadow = true;
       group.add(robe);
-
       const mantle = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.25, 0.4), createToonMaterial(0xa83636));
       mantle.position.y = 1.55;
       group.add(mantle);
-
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), createToonMaterial(0xdfd0c5));
       head.position.y = 1.92;
       group.add(head);
-
       const hat = new THREE.Mesh(new THREE.ConeGeometry(0.68, 0.3, 10), createToonMaterial(0x1f191d));
       hat.position.y = 2.18;
       group.add(hat);
@@ -303,14 +322,12 @@ export class CombatSystem {
       torso.position.y = 1.9;
       torso.castShadow = true;
       group.add(torso);
-
       const core = new THREE.Mesh(
         new THREE.OctahedronGeometry(0.62),
         createToonMaterial(0xff6b3d, { emissive: 0xd93818, emissiveIntensity: 0.9 })
       );
       core.position.set(0, 1.95, 0.9);
       group.add(core);
-
       const head = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.65, 0.85), createToonMaterial(0x4d2f2e));
       head.position.y = 3.15;
       group.add(head);
@@ -331,13 +348,11 @@ export class CombatSystem {
       body.position.y = 2.2;
       body.castShadow = true;
       group.add(body);
-
       const wingMat = createToonMaterial(0xe05834, { emissive: 0xa82a10, emissiveIntensity: 0.6 });
       const leftWing = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.9, 4), wingMat);
       leftWing.rotation.z = 1.1;
       leftWing.position.set(-1.15, 2.35, -0.2);
       group.add(leftWing);
-
       const rightWing = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.9, 4), wingMat);
       rightWing.rotation.z = -1.1;
       rightWing.position.set(1.15, 2.35, -0.2);
@@ -360,14 +375,12 @@ export class CombatSystem {
       cloak.position.y = 1.85;
       cloak.castShadow = true;
       group.add(cloak);
-
       const chest = new THREE.Mesh(
         new THREE.OctahedronGeometry(1.0),
         createToonMaterial(0xff5e36, { emissive: 0xc92a0e, emissiveIntensity: 0.85 })
       );
       chest.position.y = 2.8;
       group.add(chest);
-
       const hornMat = createToonMaterial(0xebc067);
       for (const s of [-1, 1]) {
         const horn = new THREE.Mesh(new THREE.ConeGeometry(0.24, 1.35, 6), hornMat);
@@ -375,7 +388,6 @@ export class CombatSystem {
         horn.rotation.z = -s * 0.45;
         group.add(horn);
       }
-
       const ring = new THREE.Mesh(
         new THREE.TorusGeometry(2.1, 0.14, 8, 20),
         new THREE.MeshBasicMaterial({ color: 0xff6e3b })
@@ -383,7 +395,6 @@ export class CombatSystem {
       ring.position.y = 3.0;
       group.add(ring);
     } else {
-      // Secret Realm Boss: Ancient Sword Remnant
       name = 'Ancient Sword Remnant';
       realmLabel = 'Golden Core Sovereign';
       maxHp = 760;
@@ -401,14 +412,12 @@ export class CombatSystem {
       armor.position.y = 1.8;
       armor.castShadow = true;
       group.add(armor);
-
       const chest = new THREE.Mesh(
         new THREE.OctahedronGeometry(0.85),
         createToonMaterial(0x7be8ff, { emissive: 0x32a6cc, emissiveIntensity: 0.8 })
       );
       chest.position.y = 2.6;
       group.add(chest);
-
       const crown = new THREE.Mesh(
         new THREE.TorusGeometry(0.65, 0.1, 8, 18),
         createToonMaterial(0xf0c75e, { emissive: 0x996d1a, emissiveIntensity: 0.5 })
@@ -416,7 +425,6 @@ export class CombatSystem {
       crown.rotation.x = Math.PI / 2;
       crown.position.y = 3.8;
       group.add(crown);
-
       const bladeMat = createToonMaterial(0x88f0ff, { emissive: 0x38b6d9, emissiveIntensity: 0.75 });
       for (let i = 0; i < 4; i++) {
         const ang = (i / 4) * Math.PI * 2;
@@ -464,6 +472,7 @@ export class CombatSystem {
       attackCooldown: 1.2 + Math.random() * 0.8,
       hitFlashTimer: 0,
       stunTimer: 0,
+      slowTimer: 0,
       burnTimer: 0,
       burnTickTimer: 0,
       burnDps: 0,
@@ -494,7 +503,7 @@ export class CombatSystem {
 
     this.comboStep = this.comboResetTimer > 0 ? (this.comboStep + 1) % 3 : 0;
     this.comboResetTimer = 1.15;
-    this.skillCooldowns.basic = this.comboStep === 2 ? 0.44 : this.maxCooldowns.basic;
+    this.skillCooldowns.basic = (this.comboStep === 2 ? 0.44 : this.maxCooldowns.basic) * player.dao.cooldownMult;
 
     player.triggerSwingAnim(this.comboStep);
     this.sound.playSwordSwing(this.comboStep);
@@ -503,20 +512,25 @@ export class CombatSystem {
     const origin = player.position.clone().add(new THREE.Vector3(0, 1.2, 0));
 
     const arcColor = this.comboStep === 2 ? 0xf2c96b : player.dao.accentColor;
-    const arcRadius = this.comboStep === 2 ? 3.6 : 2.7;
+    const arcRadius = (this.comboStep === 2 ? 3.8 : 2.8) * (player.daoId === 'space' ? 1.18 : 1.0);
     const arcGeo = new THREE.RingGeometry(arcRadius * 0.55, arcRadius, 18, 1, -Math.PI * 0.45, Math.PI * 0.9);
     arcGeo.rotateX(-Math.PI / 2);
     const arcMat = new THREE.MeshBasicMaterial({
       color: arcColor,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.88,
     });
     const arcMesh = new THREE.Mesh(arcGeo, arcMat);
     arcMesh.position.copy(origin).addScaledVector(fwd, 1.0);
     arcMesh.rotation.y = Math.atan2(fwd.x, fwd.z) - Math.PI / 2;
     if (this.comboStep === 1) arcMesh.rotation.z = 0.38;
     this.scene.add(arcMesh);
+
+    if (this.comboStep === 2) {
+      this.vfxSys.addShake(0.18);
+      this.vfxSys.spawnShockRing(origin, arcColor, 0.8, 4.8, 0.28);
+    }
 
     this.vfx.push({
       mesh: arcMesh,
@@ -525,12 +539,12 @@ export class CombatSystem {
       disposeOnEnd: true,
       update: (t) => {
         arcMesh.scale.setScalar(0.85 + t * 0.5);
-        arcMat.opacity = 0.85 * (1 - t);
+        arcMat.opacity = 0.88 * (1 - t);
       },
     });
 
     const dmgMult = this.comboStep === 2 ? 1.55 : this.comboStep === 1 ? 1.15 : 1.0;
-    const reach = this.comboStep === 2 ? 5.4 : 4.4;
+    const reach = (this.comboStep === 2 ? 5.4 : 4.4) * (player.daoId === 'space' ? 1.18 : 1.0);
 
     for (const enemy of this.enemies) {
       if (!enemy.alive || enemy.inSecretRealm !== player.inSecretRealm) continue;
@@ -552,10 +566,12 @@ export class CombatSystem {
       );
       player.qi = Math.min(player.maxQi, player.qi + 6);
 
-      // Dao passive procs on sword hit!
-      if (player.daoId === 'lotus') {
-        const heal = Math.max(2, Math.round(dmg * 0.08));
+      // Dao passive procs on sword hit
+      if (player.daoId === 'life') {
+        const heal = Math.max(2, Math.round(dmg * 0.1));
         player.hp = Math.min(player.maxHp, player.hp + heal);
+      } else if (player.daoId === 'time') {
+        enemy.slowTimer = Math.max(enemy.slowTimer, 3.0);
       } else if (player.daoId === 'thunder' && Math.random() < 0.25) {
         this.spawnLightningVfx(enemy.position.clone(), 0xa8e8ff);
         this.damageEnemy(enemy, Math.round(player.attackPower * 0.65), player, true);
@@ -563,10 +579,245 @@ export class CombatSystem {
     }
   }
 
+  // Dynamic Signature Dao Art (Slot 7 / LB+A)
+  public castDaoSignature(player: CultivatorPlayer): boolean {
+    const dao = player.dao;
+    if (this.skillCooldowns.dao_art > 0 || player.qi < dao.signatureCost) return false;
+    player.qi -= dao.signatureCost;
+    this.skillCooldowns.dao_art = dao.signatureCooldown * dao.cooldownMult;
+    player.triggerSwingAnim(2);
+    this.vfxSys.addShake(0.32);
+
+    const fwd = player.getForwardVector();
+    const origin = player.position.clone().add(new THREE.Vector3(0, 1.4, 0));
+
+    switch (player.daoId) {
+      case 'space': {
+        // Dimensional Sever (空间裂斩) — Spatial Rift that pulls foes inward & implodes!
+        this.sound.playQiSkill(820);
+        const center = player.position.clone().addScaledVector(fwd, 9.5);
+        center.y = getTerrainHeight(center.x, center.z, player.inSecretRealm) + 2.2;
+
+        const g = new THREE.Group();
+        g.position.copy(center);
+        const outer = new THREE.Mesh(
+          new THREE.TorusGeometry(2.6, 0.18, 8, 28),
+          new THREE.MeshBasicMaterial({ color: 0x7ae8ff })
+        );
+        g.add(outer);
+        const core = new THREE.Mesh(
+          new THREE.OctahedronGeometry(1.15),
+          new THREE.MeshBasicMaterial({ color: 0x102030, wireframe: true })
+        );
+        g.add(core);
+        const inner = new THREE.Mesh(
+          new THREE.CircleGeometry(2.3, 24),
+          new THREE.MeshBasicMaterial({ color: 0x3a9ec9, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+        );
+        g.add(inner);
+        this.scene.add(g);
+
+        this.vfxSys.spawnShockRing(center, 0x7ae8ff, 0.8, 9.0, 0.45);
+        this.vfxSys.spawnBurst(center, 0xc2f6ff, 22, 10, 1.1, 0);
+        this.rifts.push({ center, radius: 11.5, life: 3.4, tickTimer: 0.15, mesh: g });
+        this.callbacks.onLog('Tore open a Spatial Rift (空间裂斩)! Foes are dragged into the void.', 'gold');
+        break;
+      }
+
+      case 'time': {
+        // River of Time (时间长河) — Freezes enemies & projectiles for 4.5s + Rewinds HP!
+        this.sound.playBreakthrough();
+        this.timeStopTimer = 4.5;
+
+        const missingHp = player.maxHp - player.hp;
+        const heal = Math.round(missingHp * 0.45 + player.maxHp * 0.15);
+        player.hp = Math.min(player.maxHp, player.hp + heal);
+        this.callbacks.onFloatingText(origin.clone().add(new THREE.Vector3(0, 1.4, 0)), `Rewind +${heal}`, 'heal');
+
+        if (this.chronoMesh) this.scene.remove(this.chronoMesh);
+        const cg = new THREE.Group();
+        const r1 = new THREE.Mesh(
+          new THREE.RingGeometry(11.5, 12.2, 36),
+          new THREE.MeshBasicMaterial({ color: 0xf5d678, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
+        );
+        r1.rotation.x = -Math.PI / 2;
+        cg.add(r1);
+        const r2 = new THREE.Mesh(
+          new THREE.RingGeometry(6.0, 6.4, 24),
+          new THREE.MeshBasicMaterial({ color: 0xfff0b3, side: THREE.DoubleSide, transparent: true, opacity: 0.65 })
+        );
+        r2.rotation.x = -Math.PI / 2;
+        cg.add(r2);
+        // Clock hand
+        const hand = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 0.08, 11.5),
+          new THREE.MeshBasicMaterial({ color: 0xf5d678 })
+        );
+        hand.position.y = 0.08;
+        cg.add(hand);
+        cg.position.set(player.position.x, player.position.y + 0.25, player.position.z);
+        this.scene.add(cg);
+        this.chronoMesh = cg;
+
+        this.vfxSys.spawnShockRing(player.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 0xf5d678, 1.0, 15.0, 0.55);
+        this.vfxSys.spawnBurst(origin, 0xfff0b3, 24, 9, 1.1, 0);
+        this.callbacks.onLog('River of Time (时间长河)! All foes & projectiles frozen in Chrono Stasis.', 'gold');
+        break;
+      }
+
+      case 'reincarnation': {
+        // Wheel of Six Paths (六道轮回) — Golden 6-spoked wheel hovering overhead
+        this.sound.playBreakthrough();
+        const wg = new THREE.Group();
+        const rim = new THREE.Mesh(
+          new THREE.TorusGeometry(3.2, 0.16, 8, 30),
+          new THREE.MeshBasicMaterial({ color: 0xf5cc62 })
+        );
+        rim.rotation.x = Math.PI / 2;
+        wg.add(rim);
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2;
+          const spoke = new THREE.Mesh(
+            new THREE.BoxGeometry(0.14, 0.14, 6.2),
+            new THREE.MeshBasicMaterial({ color: 0xffe2a3 })
+          );
+          spoke.rotation.y = ang;
+          wg.add(spoke);
+        }
+        wg.position.set(player.position.x, player.position.y + 5.2, player.position.z);
+        this.scene.add(wg);
+        this.wheels.push({ life: 6.0, tickTimer: 0.2, mesh: wg });
+        this.vfxSys.spawnShockRing(origin, 0xf5cc62, 0.8, 9.0, 0.45);
+        this.callbacks.onLog('Manifested the Wheel of Six Paths (六道轮回)!', 'gold');
+        break;
+      }
+
+      case 'life': {
+        // Samsara Bloom (生死轮转) — Life drain AoE -> massive heal & shield
+        this.sound.playChime(4);
+        this.vfxSys.spawnShockRing(player.position.clone().add(new THREE.Vector3(0, 0.5, 0)), 0x7ae69e, 0.8, 13.0, 0.5);
+        this.vfxSys.spawnBurst(origin, 0xb8f7cc, 24, 9, 1.1, 0);
+        let totalDrained = 0;
+        for (const enemy of this.enemies) {
+          if (!enemy.alive || enemy.inSecretRealm !== player.inSecretRealm) continue;
+          if (enemy.position.distanceTo(player.position) < 13.5) {
+            const dmg = Math.round(player.attackPower * 2.1 * dao.skillMult);
+            this.damageEnemy(enemy, dmg, player, true);
+            totalDrained += dmg;
+          }
+        }
+        const healAmt = Math.round(player.maxHp * 0.28 + totalDrained * 0.25);
+        player.hp = Math.min(player.maxHp, player.hp + healAmt);
+        player.grantShield(Math.round(player.maxHp * 0.35), 8.0);
+        this.callbacks.onFloatingText(origin.clone().add(new THREE.Vector3(0, 1.3, 0)), `+${healAmt} Life`, 'heal');
+        this.callbacks.onLog('Samsara Bloom (生死轮转) siphoned vitality into your meridians!', 'gold');
+        break;
+      }
+
+      case 'truth_illusion': {
+        // False Becomes True (以假乱真) — Summons 2 orbiting Sword Clones!
+        this.sound.playQiSkill(680);
+        for (let c = 0; c < 2; c++) {
+          const cg = new THREE.Group();
+          const ghostMat = new THREE.MeshBasicMaterial({
+            color: 0x9ce3d5,
+            transparent: true,
+            opacity: 0.62,
+          });
+          const body = new THREE.Mesh(new THREE.ConeGeometry(0.5, 1.75, 8), ghostMat);
+          body.position.y = 0.9;
+          cg.add(body);
+          const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 8, 8), ghostMat);
+          head.position.y = 1.9;
+          cg.add(head);
+          const blade = new THREE.Mesh(this.geoBlade, this.matCyan);
+          blade.position.set(0.45, 1.3, 0.4);
+          cg.add(blade);
+          this.scene.add(cg);
+          this.clones.push({ angleOffset: c * Math.PI, life: 8.0, fireTimer: 0.35 + c * 0.35, mesh: cg });
+        }
+        this.vfxSys.spawnBurst(origin, 0x9ce3d5, 22, 8, 1.0, 0);
+        this.callbacks.onLog('False Becomes True (以假乱真)! 2 Celestial Sword Clones manifested.', 'gold');
+        break;
+      }
+
+      case 'sword': {
+        // Heaven-Splitting Slash (斩天一剑)
+        this.sound.playQiSkill(620);
+        const giant = new THREE.Mesh(this.geoGiantCrescent, this.matGold);
+        giant.rotation.x = Math.PI / 2;
+        giant.rotation.z = Math.atan2(fwd.x, fwd.z) - Math.PI * 0.9;
+        giant.position.copy(origin).addScaledVector(fwd, 2.0);
+        this.scene.add(giant);
+        this.projectiles.push({
+          mesh: giant,
+          position: giant.position.clone(),
+          velocity: fwd.clone().multiplyScalar(36),
+          fromPlayer: true,
+          damage: Math.round(player.attackPower * 3.4 * dao.skillMult),
+          radius: 4.2,
+          life: 1.6,
+          pierce: true,
+          homingTarget: null,
+          hitIds: new Set(),
+        });
+        this.vfxSys.spawnBurst(origin, 0xf2cd6d, 20, 10, 1.1, 0);
+        break;
+      }
+
+      case 'thunder': {
+        // Heavenly Wrath Storm (九霄神雷) — 5 lightning strikes!
+        this.sound.playThunder();
+        const targets = this.enemies
+          .filter((e) => e.alive && e.inSecretRealm === player.inSecretRealm && e.position.distanceTo(player.position) < 30)
+          .slice(0, 5);
+        for (let i = 0; i < 5; i++) {
+          const target = targets[i % (targets.length || 1)];
+          const pos = target
+            ? target.position.clone()
+            : player.position.clone().add(new THREE.Vector3(Math.cos(i * 1.25) * 9, 0, Math.sin(i * 1.25) * 9));
+          pos.y = getTerrainHeight(pos.x, pos.z, player.inSecretRealm);
+          this.spawnLightningVfx(pos, 0xa8e8ff);
+          for (const e of this.enemies) {
+            if (!e.alive || e.inSecretRealm !== player.inSecretRealm) continue;
+            if (e.position.distanceTo(pos) < 5.5) {
+              e.stunTimer = 1.6;
+              this.damageEnemy(e, Math.round(player.attackPower * 1.85 * dao.skillMult), player, true);
+            }
+          }
+        }
+        break;
+      }
+
+      case 'flame': {
+        // Solar Nirvana (焚天烈阳)
+        this.sound.playThunder();
+        this.vfxSys.spawnShockRing(player.position.clone().add(new THREE.Vector3(0, 0.7, 0)), 0xff7b42, 0.9, 14.5, 0.5);
+        this.vfxSys.spawnBurst(origin, 0xffa066, 32, 12, 1.35, -3);
+        for (const e of this.enemies) {
+          if (!e.alive || e.inSecretRealm !== player.inSecretRealm) continue;
+          const delta = e.position.clone().sub(player.position);
+          if (delta.length() < 13.5) {
+            this.damageEnemy(
+              e,
+              Math.round(player.attackPower * 3.1 * dao.skillMult),
+              player,
+              true,
+              delta.normalize().multiplyScalar(15),
+              true
+            );
+          }
+        }
+        break;
+      }
+    }
+    return true;
+  }
+
   public castSwordQiSlash(player: CultivatorPlayer): boolean {
     if (this.skillCooldowns.slash > 0 || player.qi < 14) return false;
     player.qi -= 14;
-    this.skillCooldowns.slash = this.maxCooldowns.slash;
+    this.skillCooldowns.slash = this.maxCooldowns.slash * player.dao.cooldownMult;
     player.triggerSwingAnim(2);
     this.sound.playQiSkill(580);
 
@@ -581,7 +832,7 @@ export class CombatSystem {
     this.projectiles.push({
       mesh: crescent,
       position: startPos,
-      velocity: fwd.clone().multiplyScalar(33),
+      velocity: fwd.clone().multiplyScalar(34),
       fromPlayer: true,
       damage: Math.round(player.attackPower * 2.0 * player.dao.skillMult),
       radius: 2.2,
@@ -596,7 +847,7 @@ export class CombatSystem {
   public castMyriadSwords(player: CultivatorPlayer): boolean {
     if (this.skillCooldowns.myriad > 0 || player.qi < 28) return false;
     player.qi -= 28;
-    this.skillCooldowns.myriad = this.maxCooldowns.myriad;
+    this.skillCooldowns.myriad = this.maxCooldowns.myriad * player.dao.cooldownMult;
     this.sound.playQiSkill(740);
 
     const count = player.stage.myriadCount;
@@ -643,7 +894,7 @@ export class CombatSystem {
   public castLotusBarrier(player: CultivatorPlayer): boolean {
     if (this.skillCooldowns.lotus > 0 || player.qi < 22) return false;
     player.qi -= 22;
-    this.skillCooldowns.lotus = this.maxCooldowns.lotus;
+    this.skillCooldowns.lotus = this.maxCooldowns.lotus * player.dao.cooldownMult;
     this.sound.playChime(3);
 
     const shieldAmt = Math.round(player.maxHp * 0.45);
@@ -654,25 +905,7 @@ export class CombatSystem {
       'qi'
     );
 
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0x62f2d1,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.9,
-    });
-    const ring = new THREE.Mesh(this.geoLotusRing, ringMat);
-    ring.position.copy(player.position).add(new THREE.Vector3(0, 0.6, 0));
-    this.scene.add(ring);
-
-    this.vfx.push({
-      mesh: ring,
-      life: 0.45,
-      maxLife: 0.45,
-      update: (t) => {
-        ring.scale.setScalar(1 + t * 8.5);
-        ringMat.opacity = 0.9 * (1 - t);
-      },
-    });
+    this.vfxSys.spawnShockRing(player.position.clone().add(new THREE.Vector3(0, 0.6, 0)), 0x62f2d1, 0.8, 10.0, 0.45);
 
     for (const enemy of this.enemies) {
       if (!enemy.alive || enemy.inSecretRealm !== player.inSecretRealm) continue;
@@ -698,8 +931,9 @@ export class CombatSystem {
   public castThunderPalm(player: CultivatorPlayer): boolean {
     if (this.skillCooldowns.thunder > 0 || player.qi < 36) return false;
     player.qi -= 36;
-    this.skillCooldowns.thunder = this.maxCooldowns.thunder;
+    this.skillCooldowns.thunder = this.maxCooldowns.thunder * player.dao.cooldownMult;
     this.sound.playThunder();
+    this.vfxSys.addShake(0.3);
 
     const nearest = this.enemies
       .filter((e) => e.alive && e.inSecretRealm === player.inSecretRealm && e.position.distanceTo(player.position) < 30)
@@ -722,11 +956,10 @@ export class CombatSystem {
     return true;
   }
 
-  // Skill 5: Vermilion Phoenix Wave (朱雀焚天)
   public castPhoenixWave(player: CultivatorPlayer): boolean {
     if (this.skillCooldowns.phoenix > 0 || player.qi < 32) return false;
     player.qi -= 32;
-    this.skillCooldowns.phoenix = this.maxCooldowns.phoenix;
+    this.skillCooldowns.phoenix = this.maxCooldowns.phoenix * player.dao.cooldownMult;
     player.triggerSwingAnim(2);
     this.sound.playQiSkill(460);
 
@@ -760,12 +993,12 @@ export class CombatSystem {
     return true;
   }
 
-  // Skill 6: Spatial Sword Domain (太虚剑域)
   public castSwordDomain(player: CultivatorPlayer): boolean {
     if (this.skillCooldowns.domain > 0 || player.qi < 48) return false;
     player.qi -= 48;
-    this.skillCooldowns.domain = this.maxCooldowns.domain;
+    this.skillCooldowns.domain = this.maxCooldowns.domain * player.dao.cooldownMult;
     this.sound.playBreakthrough();
+    this.vfxSys.addShake(0.26);
 
     const center = player.position.clone();
     center.y = getTerrainHeight(center.x, center.z, player.inSecretRealm) + 0.22;
@@ -787,7 +1020,6 @@ export class CombatSystem {
     inner.rotation.x = -Math.PI / 2;
     g.add(inner);
 
-    // 6 orbiting domain pillars of light
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const blade = new THREE.Mesh(this.geoBlade, this.matCyan);
@@ -798,14 +1030,8 @@ export class CombatSystem {
     }
 
     this.scene.add(g);
-    this.domains.push({
-      center,
-      radius: 12.8,
-      life: 6.2,
-      tickTimer: 0.2,
-      mesh: g,
-    });
-    this.callbacks.onLog('Unfolded Spatial Sword Domain (太虚剑域)! Foes inside are slowed and struck by falling blades.', 'gold');
+    this.domains.push({ center, radius: 12.8, life: 6.2, tickTimer: 0.2, mesh: g });
+    this.callbacks.onLog('Unfolded Spatial Sword Domain (太虚剑域)!', 'gold');
     return true;
   }
 
@@ -836,6 +1062,8 @@ export class CombatSystem {
     group.add(blast);
 
     this.scene.add(group);
+    this.vfxSys.spawnBurst(pos.clone().add(new THREE.Vector3(0, 0.8, 0)), color, 16, 10, 1.0, -8);
+
     this.vfx.push({
       mesh: group,
       life: 0.42,
@@ -863,13 +1091,20 @@ export class CombatSystem {
       enemy.velocity.add(knockback);
     }
 
-    // Flame Dao or Phoenix Wave inflicts Burning DoT
     if (forceBurn || player.daoId === 'flame') {
       enemy.burnTimer = 4.0;
       enemy.burnDps = Math.max(enemy.burnDps, Math.round(player.attackPower * 0.35));
     }
 
     this.sound.playHit(isCrit);
+    this.vfxSys.spawnBurst(
+      enemy.position.clone().add(new THREE.Vector3(0, 1.4, 0)),
+      isCrit ? 0xf5d678 : player.dao.accentColor,
+      isCrit ? 12 : 7,
+      7.5,
+      isCrit ? 1.05 : 0.78
+    );
+
     this.callbacks.onFloatingText(
       enemy.position.clone().add(new THREE.Vector3(0, 2.2, 0)),
       isCrit ? `${amount}!` : `${amount}`,
@@ -889,6 +1124,7 @@ export class CombatSystem {
       }
       if (enemy.kind === 'boss') player.bossDefeated = true;
       if (enemy.kind === 'demon_lord') player.demonLordDefeated = true;
+      this.vfxSys.spawnBurst(enemy.position.clone().add(new THREE.Vector3(0, 1.5, 0)), 0xf2c96b, 20, 9, 1.2);
       this.callbacks.onEnemyDefeated(enemy);
     }
   }
@@ -901,7 +1137,139 @@ export class CombatSystem {
     }
     if (this.comboResetTimer > 0) this.comboResetTimer = Math.max(0, this.comboResetTimer - dt);
 
-    // Update active Spatial Sword Domains
+    // River of Time (Chrono Stasis) timer & echo shatter
+    const timeFrozen = this.timeStopTimer > 0;
+    if (this.timeStopTimer > 0) {
+      this.timeStopTimer -= dt;
+      if (this.chronoMesh) {
+        this.chronoMesh.position.set(player.position.x, player.position.y + 0.25, player.position.z);
+        this.chronoMesh.rotation.y = elapsed * 0.65;
+      }
+      if (this.timeStopTimer <= 0) {
+        if (this.chronoMesh) {
+          this.scene.remove(this.chronoMesh);
+          this.chronoMesh = null;
+        }
+        // Temporal Shatter burst on nearby enemies when Time resumes!
+        this.vfxSys.spawnShockRing(player.position.clone().add(new THREE.Vector3(0, 0.8, 0)), 0xf5d678, 1.0, 15.0, 0.45);
+        for (const e of this.enemies) {
+          if (!e.alive || e.inSecretRealm !== player.inSecretRealm) continue;
+          if (e.position.distanceTo(player.position) < 22) {
+            this.damageEnemy(e, Math.round(player.attackPower * 2.1), player, true);
+          }
+        }
+      }
+    }
+
+    // Update Spatial Rifts (Space Dao)
+    for (let i = this.rifts.length - 1; i >= 0; i--) {
+      const rift = this.rifts[i];
+      rift.life -= dt;
+      rift.mesh.rotation.z += dt * 3.5;
+      rift.mesh.rotation.y += dt * 1.4;
+      if (rift.life <= 0) {
+        // Implosion burst
+        this.vfxSys.spawnShockRing(rift.center, 0x7ae8ff, 0.8, 11.5, 0.45);
+        this.vfxSys.spawnBurst(rift.center, 0xc2f6ff, 24, 12, 1.2, 0);
+        this.vfxSys.addShake(0.28);
+        for (const e of this.enemies) {
+          if (!e.alive || e.inSecretRealm !== player.inSecretRealm) continue;
+          if (e.position.distanceTo(rift.center) < rift.radius) {
+            this.damageEnemy(e, Math.round(player.attackPower * 2.4 * player.dao.skillMult), player, true);
+          }
+        }
+        this.scene.remove(rift.mesh);
+        this.rifts.splice(i, 1);
+        continue;
+      }
+      // Pull enemies inward + slice periodically
+      rift.tickTimer -= dt;
+      for (const e of this.enemies) {
+        if (!e.alive || e.inSecretRealm !== player.inSecretRealm) continue;
+        const toRift = rift.center.clone().sub(e.position);
+        const dist = toRift.length();
+        if (dist < rift.radius && dist > 1.5 && !e.isBoss) {
+          e.position.addScaledVector(toRift.normalize(), dt * 7.5);
+        }
+        if (rift.tickTimer <= 0 && dist < rift.radius) {
+          this.damageEnemy(e, Math.round(player.attackPower * 0.72), player, false);
+        }
+      }
+      if (rift.tickTimer <= 0) rift.tickTimer = 0.55;
+    }
+
+    // Update Six-Paths Samsara Wheels (Reincarnation Dao)
+    for (let i = this.wheels.length - 1; i >= 0; i--) {
+      const w = this.wheels[i];
+      w.life -= dt;
+      w.mesh.position.set(player.position.x, player.position.y + 5.2, player.position.z);
+      w.mesh.rotation.y += dt * 1.8;
+      if (w.life <= 0) {
+        this.scene.remove(w.mesh);
+        this.wheels.splice(i, 1);
+        continue;
+      }
+      w.tickTimer -= dt;
+      if (w.tickTimer <= 0) {
+        w.tickTimer = 0.75;
+        const target = this.enemies
+          .filter((e) => e.alive && e.inSecretRealm === player.inSecretRealm && e.position.distanceTo(player.position) < 22)
+          .sort((a, b) => a.position.distanceTo(player.position) - b.position.distanceTo(player.position))[0];
+        if (target) {
+          this.spawnLightningVfx(target.position.clone(), 0xf5cc62);
+          this.damageEnemy(target, Math.round(player.attackPower * 1.25 * player.dao.skillMult), player, true);
+        }
+      }
+    }
+
+    // Update Mirage Clones (True & False Dao)
+    for (let i = this.clones.length - 1; i >= 0; i--) {
+      const cl = this.clones[i];
+      cl.life -= dt;
+      if (cl.life <= 0) {
+        this.scene.remove(cl.mesh);
+        this.clones.splice(i, 1);
+        continue;
+      }
+      const ang = elapsed * 1.9 + cl.angleOffset;
+      cl.mesh.position.set(
+        player.position.x + Math.cos(ang) * 3.0,
+        player.position.y + 0.25,
+        player.position.z + Math.sin(ang) * 3.0
+      );
+      cl.mesh.rotation.y = player.facingYaw;
+
+      cl.fireTimer -= dt;
+      if (cl.fireTimer <= 0) {
+        cl.fireTimer = 0.7;
+        const target = this.enemies
+          .filter((e) => e.alive && e.inSecretRealm === player.inSecretRealm && e.position.distanceTo(player.position) < 26)
+          .sort((a, b) => a.position.distanceTo(player.position) - b.position.distanceTo(player.position))[0];
+        if (target) {
+          const start = cl.mesh.position.clone().add(new THREE.Vector3(0, 1.3, 0));
+          const dir = target.position.clone().add(new THREE.Vector3(0, 1.2, 0)).sub(start).normalize();
+          const blade = new THREE.Mesh(this.geoBlade, this.matCyan);
+          blade.position.copy(start);
+          blade.lookAt(start.clone().add(dir));
+          blade.rotateX(Math.PI / 2);
+          this.scene.add(blade);
+          this.projectiles.push({
+            mesh: blade,
+            position: start,
+            velocity: dir.multiplyScalar(28),
+            fromPlayer: true,
+            damage: Math.round(player.attackPower * 0.9),
+            radius: 1.25,
+            life: 1.5,
+            pierce: false,
+            homingTarget: target,
+            hitIds: new Set(),
+          });
+        }
+      }
+    }
+
+    // Update Spatial Sword Domains
     for (let i = this.domains.length - 1; i >= 0; i--) {
       const dom = this.domains[i];
       dom.life -= dt;
@@ -926,7 +1294,7 @@ export class CombatSystem {
       }
     }
 
-    // Update enemies
+    // Update enemies (frozen during River of Time!)
     for (const enemy of this.enemies) {
       if (!enemy.alive) {
         enemy.respawnTimer -= dt;
@@ -934,6 +1302,7 @@ export class CombatSystem {
           enemy.alive = true;
           enemy.hp = enemy.maxHp;
           enemy.burnTimer = 0;
+          enemy.slowTimer = 0;
           enemy.position.copy(enemy.homePos);
           enemy.velocity.set(0, 0, 0);
           enemy.mesh.visible = true;
@@ -943,7 +1312,22 @@ export class CombatSystem {
 
       if (enemy.inSecretRealm !== player.inSecretRealm) continue;
 
-      // Burn DoT ticks
+      if (enemy.hitFlashTimer > 0) {
+        enemy.hitFlashTimer -= dt;
+        enemy.mesh.scale.setScalar(1.06);
+      } else {
+        enemy.mesh.scale.setScalar(1.0);
+      }
+
+      if (enemy.hpBarBg.visible) {
+        enemy.hpBarBg.lookAt(camera.position);
+        enemy.hpBarFill.lookAt(camera.position);
+        enemy.hpBarFill.scale.x = Math.max(0.001, enemy.hp / enemy.maxHp);
+      }
+
+      // Skip AI & movement while Time Stop is active!
+      if (timeFrozen) continue;
+
       if (enemy.burnTimer > 0) {
         enemy.burnTimer -= dt;
         enemy.burnTickTimer -= dt;
@@ -954,18 +1338,14 @@ export class CombatSystem {
         }
       }
 
-      if (enemy.hitFlashTimer > 0) {
-        enemy.hitFlashTimer -= dt;
-        enemy.mesh.scale.setScalar(1.06);
-      } else {
-        enemy.mesh.scale.setScalar(1.0);
-      }
-
-      // Check domain slow
       let speedMult = 1.0;
+      if (enemy.slowTimer > 0) {
+        enemy.slowTimer -= dt;
+        speedMult *= 0.6;
+      }
       for (const dom of this.domains) {
         if (enemy.position.distanceTo(dom.center) < dom.radius) {
-          speedMult = 0.55;
+          speedMult *= 0.55;
           break;
         }
       }
@@ -978,7 +1358,6 @@ export class CombatSystem {
 
         if (horizDist < enemy.aggroRadius) {
           enemy.mesh.rotation.y = Math.atan2(toPlayer.x, toPlayer.z);
-
           const isRanged = enemy.kind === 'cultivator' || enemy.kind === 'serpent' || enemy.kind === 'fiend';
           const desiredDist = isRanged ? 10.5 : enemy.isBoss ? 9.0 : 2.1;
           if (horizDist > desiredDist) {
@@ -1020,17 +1399,13 @@ export class CombatSystem {
       if (enemy.kind === 'boss' || enemy.kind === 'fiend' || enemy.kind === 'demon_lord') {
         enemy.mesh.position.y += Math.sin(elapsed * 2.5 + enemy.id) * 0.35;
       }
-
-      if (enemy.hpBarBg.visible) {
-        enemy.hpBarBg.lookAt(camera.position);
-        enemy.hpBarFill.lookAt(camera.position);
-        enemy.hpBarFill.scale.x = Math.max(0.001, enemy.hp / enemy.maxHp);
-      }
     }
 
-    // Update projectiles
+    // Update projectiles (enemy projectiles freeze mid-air during River of Time!)
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
+      if (!p.fromPlayer && timeFrozen) continue;
+
       p.life -= dt;
       if (p.life <= 0) {
         this.scene.remove(p.mesh);
@@ -1065,11 +1440,7 @@ export class CombatSystem {
       } else {
         const playerCenter = player.position.clone().add(new THREE.Vector3(0, 1.2, 0));
         if (playerCenter.distanceTo(p.position) < p.radius + 0.85) {
-          const dealt = player.takeDamage(p.damage);
-          if (dealt > 0) {
-            this.sound.playHit(false);
-            this.callbacks.onFloatingText(player.position.clone().add(new THREE.Vector3(0, 2.2, 0)), `-${dealt}`, 'hurt');
-          }
+          this.applyDamageToPlayer(player, p.damage);
           p.life = 0;
         }
       }
@@ -1090,6 +1461,22 @@ export class CombatSystem {
         continue;
       }
       fx.update(1 - fx.life / fx.maxLife, dt);
+    }
+  }
+
+  private applyDamageToPlayer(player: CultivatorPlayer, rawDamage: number): void {
+    const res = player.takeDamage(rawDamage, false, this.vfxSys);
+    const labelPos = player.position.clone().add(new THREE.Vector3(0, 2.3, 0));
+    if (res.illusion) {
+      this.sound.playChime(5);
+      this.callbacks.onFloatingText(labelPos, 'Illusion!', 'qi');
+    } else if (res.reincarnated) {
+      this.sound.playBreakthrough();
+      this.callbacks.onFloatingText(labelPos, 'Reincarnated!', 'crit');
+      this.callbacks.onLog('Six-Paths Reincarnation defied death and restored your vitality!', 'gold');
+    } else if (res.dealt > 0) {
+      this.sound.playHit(false);
+      this.callbacks.onFloatingText(labelPos, `-${res.dealt}`, 'hurt');
     }
   }
 
@@ -1169,11 +1556,7 @@ export class CombatSystem {
     } else {
       enemy.attackCooldown = enemy.kind === 'golem' ? 2.1 : 1.5;
       if (enemy.position.distanceTo(player.position) <= enemy.attackRange + 1.2) {
-        const dealt = player.takeDamage(enemy.attack);
-        if (dealt > 0) {
-          this.sound.playHit(enemy.kind === 'golem');
-          this.callbacks.onFloatingText(player.position.clone().add(new THREE.Vector3(0, 2.2, 0)), `-${dealt}`, 'hurt');
-        }
+        this.applyDamageToPlayer(player, enemy.attack);
       }
     }
   }

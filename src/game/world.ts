@@ -99,6 +99,8 @@ export class XianxiaWorld {
   private portalRings: THREE.Mesh[] = [];
   private floatingIslands: { mesh: THREE.Group; baseY: number; phase: number }[] = [];
   private qiMotes!: THREE.Points;
+  private petalPoints!: THREE.Points;
+  private skyLanterns: { mesh: THREE.Mesh; baseX: number; baseZ: number; speed: number; phase: number }[] = [];
   private nextHerbId = 1;
 
   private herbStemGeo = new THREE.CylinderGeometry(0.08, 0.12, 0.85, 6);
@@ -120,6 +122,7 @@ export class XianxiaWorld {
     this.buildSecretRealmArena();
     this.buildClouds();
     this.buildQiMotes();
+    this.buildAtmosphericEffects();
     this.spawnInitialHerbs();
   }
 
@@ -1069,6 +1072,51 @@ export class XianxiaWorld {
     return node;
   }
 
+  private buildAtmosphericEffects(): void {
+    // Soft drifting peach blossom petals around Jade Mist Peak & Bamboo Valley
+    const petalCount = 160;
+    const petalPos = new Float32Array(petalCount * 3);
+    for (let i = 0; i < petalCount; i++) {
+      petalPos[i * 3] = (Math.random() - 0.5) * 150;
+      petalPos[i * 3 + 1] = 6 + Math.random() * 28;
+      petalPos[i * 3 + 2] = (Math.random() - 0.5) * 150;
+    }
+    const petalGeo = new THREE.BufferGeometry();
+    petalGeo.setAttribute('position', new THREE.BufferAttribute(petalPos, 3));
+    const petalMat = new THREE.PointsMaterial({
+      color: 0xffc0d0,
+      size: 0.42,
+      transparent: true,
+      opacity: 0.78,
+    });
+    this.petalPoints = new THREE.Points(petalGeo, petalMat);
+    this.group.add(this.petalPoints);
+
+    // Rising warm Xianxia Sky Lanterns (孔明灯) drifting near Jade Mist Peak
+    const lanternGeo = new THREE.CylinderGeometry(0.32, 0.24, 0.55, 6);
+    const lanternMat = new THREE.MeshBasicMaterial({
+      color: 0xffc46b,
+      transparent: true,
+      opacity: 0.88,
+    });
+    for (let i = 0; i < 12; i++) {
+      const ang = (i / 12) * Math.PI * 2;
+      const rad = 18 + (i % 3) * 10;
+      const lx = Math.cos(ang) * rad;
+      const lz = Math.sin(ang) * rad;
+      const mesh = new THREE.Mesh(lanternGeo, lanternMat);
+      mesh.position.set(lx, 12 + (i * 4.7) % 34, lz);
+      this.group.add(mesh);
+      this.skyLanterns.push({
+        mesh,
+        baseX: lx,
+        baseZ: lz,
+        speed: 0.7 + (i % 3) * 0.25,
+        phase: i * 1.1,
+      });
+    }
+  }
+
   public update(dt: number, elapsed: number, playerPos?: THREE.Vector3): void {
     if (this.skyDome && playerPos) {
       this.skyDome.position.copy(playerPos);
@@ -1092,6 +1140,17 @@ export class XianxiaWorld {
 
     if (this.qiMotes) {
       this.qiMotes.rotation.y = elapsed * 0.015;
+    }
+
+    if (this.petalPoints) {
+      this.petalPoints.rotation.y = -elapsed * 0.025;
+      this.petalPoints.position.y = Math.sin(elapsed * 0.4) * 1.2;
+    }
+
+    for (const l of this.skyLanterns) {
+      l.mesh.position.y += dt * l.speed;
+      l.mesh.position.x = l.baseX + Math.sin(elapsed * 0.6 + l.phase) * 1.6;
+      if (l.mesh.position.y > 52) l.mesh.position.y = 10;
     }
 
     for (const herb of this.herbs) {

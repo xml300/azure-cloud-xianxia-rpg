@@ -3,6 +3,7 @@ import {
   ALCHEMY_RECIPES,
   BIOMES,
   BiomeId,
+  DAO_CATEGORIES,
   DAO_DEFS,
   DaoId,
   HERB_DEFS,
@@ -264,22 +265,28 @@ export class GameUI {
       <div class="stat-row"><span>Myriad Blades / Flight</span><strong>${s.myriadCount} Blades · ${player.effectiveFlightSpeed} m/s</strong></div>
     `;
 
-    this.daoList.innerHTML = (Object.keys(DAO_DEFS) as DaoId[])
-      .map((id) => {
-        const d = DAO_DEFS[id];
-        const active = player.daoId === id;
-        return `
-          <div class="dao-card ${active ? 'active-dao' : ''}">
-            <div>
-              <div class="dao-card-title">${d.name} · ${d.cnName}</div>
-              <div class="dao-card-desc">${d.summary}</div>
-            </div>
-            <button class="${active ? 'btn-secondary' : 'btn-primary'} btn-small" type="button" data-select-dao="${id}">
-              ${active ? 'Attuned' : 'Attune Dao'}
-            </button>
-          </div>`;
-      })
-      .join('');
+    this.daoList.innerHTML = DAO_CATEGORIES.map((cat) => {
+      const daos = (Object.keys(DAO_DEFS) as DaoId[])
+        .map((id) => DAO_DEFS[id])
+        .filter((d) => d.category === cat.id);
+      const cards = daos
+        .map((d) => {
+          const active = player.daoId === d.id;
+          return `
+            <div class="dao-card ${active ? 'active-dao' : ''}">
+              <div>
+                <div class="dao-card-title">${d.name} · ${d.cnName}</div>
+                <div class="dao-card-desc">${d.summary}</div>
+                <div class="dao-card-desc" style="color: var(--gold-400); margin-top: 3px;"><strong>[7] ${d.signatureName} (${d.signatureCn})</strong>: ${d.signatureDesc}</div>
+              </div>
+              <button class="${active ? 'btn-secondary' : 'btn-primary'} btn-small" type="button" data-select-dao="${d.id}">
+                ${active ? 'Attuned' : 'Attune Dao'}
+              </button>
+            </div>`;
+        })
+        .join('');
+      return `<div class="dao-cat-header" style="grid-column: 1 / -1;">${cat.title} · ${cat.cn}</div>${cards}`;
+    }).join('');
 
     const curSword = player.swordGrade;
     const nextSword = SWORD_GRADES[player.swordLevel + 1];
@@ -446,6 +453,14 @@ export class GameUI {
     this.updateCooldownEl('cd-4', combat.skillCooldowns.thunder);
     this.updateCooldownEl('cd-5', combat.skillCooldowns.phoenix);
     this.updateCooldownEl('cd-6', combat.skillCooldowns.domain);
+    this.updateCooldownEl('cd-dao', combat.skillCooldowns.dao_art);
+
+    const daoKanjiEl = document.getElementById('dao-art-kanji');
+    if (daoKanjiEl) this.setText(daoKanjiEl, player.dao.signatureKanji);
+    const daoBtn = document.getElementById('slot-dao-art');
+    if (daoBtn) {
+      daoBtn.title = `${player.dao.signatureName} (${player.dao.signatureCn}) — [7 / LB+A] (${player.dao.signatureCost} Qi)`;
+    }
 
     const now = performance.now();
     if (now - this.lastMinimapDraw > 75) {

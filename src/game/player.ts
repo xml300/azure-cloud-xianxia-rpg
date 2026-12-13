@@ -16,6 +16,7 @@ import {
   SECRET_REALM_RADIUS,
   getTerrainHeight,
 } from './world';
+import { VfxSystem } from './vfx';
 
 export interface PlayerInput {
   forward: boolean;
@@ -46,12 +47,14 @@ export class CultivatorPlayer {
   public bodyGroup = new THREE.Group();
   public swordGroup = new THREE.Group();
   public auraRing: THREE.Mesh;
+  public daoHalo: THREE.Mesh;
   public shieldSphere: THREE.Mesh;
   private bladeMesh: THREE.Mesh;
   private bladeMat: THREE.MeshToonMaterial;
   private ribbonMesh: THREE.Mesh;
   private flightTrail: THREE.Mesh;
   private flightTrailMat: THREE.MeshBasicMaterial;
+  private daoHaloMat: THREE.MeshBasicMaterial;
 
   // Spatial state
   public position = new THREE.Vector3(0, 7, 16);
@@ -61,8 +64,13 @@ export class CultivatorPlayer {
   public jumpsLeft = 2;
   public inSecretRealm = false;
 
-  // Stances & buffs
+  // Stances & flight 2.0 physics
   public isFlying = false;
+  public isBoosting = false;
+  public flightRoll = 0;
+  public flightPitch = 0;
+  public boostCooldown = 0;
+  public boostTimer = 0;
   public isMeditating = false;
   public dodgeTimer = 0;
   public dodgeCooldown = 0;
@@ -71,15 +79,16 @@ export class CultivatorPlayer {
   public swingComboStep = 0;
   public atkBuffTimer = 0;
   public tribResistTimer = 0;
+  public reincarnationCooldown = 0;
 
-  // Camera orbit state (0 faces North toward Azure Cloud Pagoda & Elder)
+  // Camera orbit state
   public cameraYaw = 0;
   public cameraPitch = 0.28;
   public cameraDistance = 11.5;
 
   // Cultivation, Dao & Equipment
   public stageIndex = 0;
-  public daoId: DaoId = 'sword';
+  public daoId: DaoId = 'space';
   public swordLevel = 0;
   public spiritStones = 25;
   public hp = 120;
@@ -102,13 +111,13 @@ export class CultivatorPlayer {
   public bossDefeated = false;
   public demonLordDefeated = false;
 
-  // Scratch vectors to avoid per-frame allocations
   private dodgeDir = new THREE.Vector3();
   private _fwd = new THREE.Vector3();
   private _right = new THREE.Vector3();
   private _move = new THREE.Vector3();
   private _camTarget = new THREE.Vector3();
   private _camDesired = new THREE.Vector3();
+  private trailAccum = 0;
 
   constructor(scene: THREE.Scene) {
     this.group.position.copy(this.position);
@@ -131,11 +140,19 @@ export class CultivatorPlayer {
     torso.castShadow = true;
     this.bodyGroup.add(torso);
 
+    // Flowing wide Xianxia sleeves
+    for (const sx of [-0.46, 0.46]) {
+      const sleeve = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.65, 6), robeMat);
+      sleeve.position.set(sx, 1.16, 0);
+      sleeve.rotation.z = sx < 0 ? 0.28 : -0.28;
+      this.bodyGroup.add(sleeve);
+    }
+
     const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.38, 0.16, 8), sashMat);
     belt.position.y = 0.98;
     this.bodyGroup.add(belt);
 
-    const shoulders = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.2, 0.34), jadeTrimMat);
+    const shoulders = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.2, 0.34), jadeTrimMat);
     shoulders.position.y = 1.52;
     shoulders.castShadow = true;
     this.bodyGroup.add(shoulders);
@@ -161,15 +178,26 @@ export class CultivatorPlayer {
     hairpin.position.y = 2.24;
     this.bodyGroup.add(hairpin);
 
-    this.ribbonMesh = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.65, 0.04), jadeTrimMat);
+    this.ribbonMesh = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 0.04), jadeTrimMat);
     this.ribbonMesh.position.set(0, 1.75, -0.32);
     this.ribbonMesh.rotation.x = 0.32;
     this.bodyGroup.add(this.ribbonMesh);
 
-    // Spirit Sword (unique material so Dao switching recolors it live)
+    // Sacred Dao Halo behind the cultivator's shoulders
+    this.daoHaloMat = new THREE.MeshBasicMaterial({
+      color: 0x7ae8ff,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+    });
+    this.daoHalo = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.032, 6, 24), this.daoHaloMat);
+    this.daoHalo.position.set(0, 1.58, -0.45);
+    this.bodyGroup.add(this.daoHalo);
+
+    // Spirit Sword
     this.bladeMat = createToonMaterial(0x7af0d6, {
       emissive: 0x35b89e,
-      emissiveIntensity: 0.65,
+      emissiveIntensity: 0.7,
       unique: true,
     });
     this.bladeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.65, 0.04), this.bladeMat);
@@ -188,11 +216,11 @@ export class CultivatorPlayer {
     this.flightTrailMat = new THREE.MeshBasicMaterial({
       color: 0x6ef0d2,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.45,
     });
-    this.flightTrail = new THREE.Mesh(new THREE.ConeGeometry(0.32, 2.8, 8), this.flightTrailMat);
+    this.flightTrail = new THREE.Mesh(new THREE.ConeGeometry(0.36, 3.2, 8), this.flightTrailMat);
     this.flightTrail.rotation.x = -Math.PI / 2;
-    this.flightTrail.position.set(0, 0.08, -1.6);
+    this.flightTrail.position.set(0, 0.08, -1.8);
     this.flightTrail.visible = false;
     this.group.add(this.flightTrail);
 
@@ -272,6 +300,7 @@ export class CultivatorPlayer {
     this.bladeMat.color.setHex(d.bladeColor);
     this.bladeMat.emissive.setHex(d.emissiveColor);
     this.flightTrailMat.color.setHex(d.accentColor);
+    this.daoHaloMat.color.setHex(d.accentColor);
     this.bladeMesh.scale.y = this.swordGrade.lengthScale;
     this.bladeMesh.position.y = 0.88 * this.swordGrade.lengthScale;
   }
@@ -328,16 +357,43 @@ export class CultivatorPlayer {
     return out.set(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw)).normalize();
   }
 
-  public toggleFlight(): boolean {
+  public toggleFlight(vfx?: VfxSystem): boolean {
     if (this.isFlying) {
       this.isFlying = false;
+      this.isBoosting = false;
       return false;
     }
     if (this.qi < 5) return false;
     this.isMeditating = false;
     this.isFlying = true;
-    this.velocity.y = Math.max(this.velocity.y, 6);
+    this.velocity.y = Math.max(this.velocity.y, 7.5);
     this.grounded = false;
+    if (vfx) {
+      vfx.spawnShockRing(this.position.clone().add(new THREE.Vector3(0, 0.3, 0)), this.dao.accentColor, 0.5, 4.2, 0.35);
+      vfx.spawnBurst(this.position.clone().add(new THREE.Vector3(0, 0.5, 0)), this.dao.accentColor, 12, 6);
+    }
+    return true;
+  }
+
+  public triggerFlightBoost(vfx?: VfxSystem): boolean {
+    if (!this.isFlying || this.boostCooldown > 0 || this.qi < 12) return false;
+    this.qi -= 12;
+    this.boostCooldown = 1.8;
+    this.boostTimer = 0.75;
+    this.isBoosting = true;
+    const fwd = this.getForwardVector();
+    if (vfx) {
+      vfx.addShake(0.28);
+      vfx.spawnShockRing(
+        this.position.clone().add(new THREE.Vector3(0, 1.0, 0)),
+        this.dao.accentColor,
+        0.7,
+        5.4,
+        0.4,
+        fwd
+      );
+      vfx.spawnBurst(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), this.dao.bladeColor, 18, 9, 1.1, 0);
+    }
     return true;
   }
 
@@ -356,25 +412,46 @@ export class CultivatorPlayer {
     if (this.isMeditating) this.isMeditating = false;
     if (this.isFlying) return;
     if (this.jumpsLeft > 0) {
-      this.velocity.y = this.jumpsLeft === 2 ? 12.5 : 11.2;
+      this.velocity.y = this.jumpsLeft === 2 ? 12.8 : 11.5;
       this.grounded = false;
       this.jumpsLeft--;
     }
   }
 
-  public triggerDodge(input: PlayerInput): boolean {
+  public triggerDodge(input: PlayerInput, vfx?: VfxSystem): boolean {
+    if (this.isFlying) {
+      return this.triggerFlightBoost(vfx);
+    }
     if (this.dodgeCooldown > 0 || this.qi < 8) return false;
     this.isMeditating = false;
     this.qi -= 8;
-    this.dodgeCooldown = 0.8;
-    this.dodgeTimer = 0.24;
-    this.iframeTimer = 0.36;
+    this.dodgeCooldown = 0.78 * this.dao.cooldownMult;
+    this.iframeTimer = 0.38;
 
     const move = this.computeMoveVector(input);
     if (move.lengthSq() > 0.01) {
       this.dodgeDir.copy(move).normalize();
     } else {
       this.dodgeDir.set(Math.sin(this.facingYaw), 0, Math.cos(this.facingYaw)).normalize();
+    }
+
+    // Space Dao: Instant Spatial Blink!
+    if (this.daoId === 'space') {
+      if (vfx) {
+        vfx.spawnShockRing(this.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 0x7ae8ff, 0.5, 4.0, 0.35);
+        vfx.spawnBurst(this.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 0xc2f6ff, 14, 7, 1.0, 0);
+      }
+      this.position.addScaledVector(this.dodgeDir, 10.5);
+      this.position.y = getTerrainHeight(this.position.x, this.position.z, this.inSecretRealm);
+      if (vfx) {
+        vfx.spawnShockRing(this.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 0x7ae8ff, 3.2, 0.5, 0.3);
+      }
+      return true;
+    }
+
+    this.dodgeTimer = 0.24;
+    if (vfx) {
+      vfx.spawnBurst(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), this.dao.accentColor, 10, 6, 0.9, 0);
     }
     return true;
   }
@@ -393,8 +470,21 @@ export class CultivatorPlayer {
     this.shieldTimer = Math.max(this.shieldTimer, duration);
   }
 
-  public takeDamage(amount: number, isTribulation = false): number {
-    if (this.iframeTimer > 0) return 0;
+  public takeDamage(
+    amount: number,
+    isTribulation = false,
+    vfx?: VfxSystem
+  ): { dealt: number; illusion?: boolean; reincarnated?: boolean } {
+    if (this.iframeTimer > 0) return { dealt: 0 };
+
+    // True & False Dao: 25% Illusion Evade!
+    if (this.daoId === 'truth_illusion' && Math.random() < 0.25) {
+      if (vfx) {
+        vfx.spawnBurst(this.position.clone().add(new THREE.Vector3(0, 1.4, 0)), 0x9ce3d5, 16, 8, 1.1, 0);
+      }
+      return { dealt: 0, illusion: true };
+    }
+
     let remaining = isTribulation && this.tribResistTimer > 0 ? amount * 0.55 : amount;
     if (this.shield > 0) {
       const absorbed = Math.min(this.shield, remaining);
@@ -402,12 +492,25 @@ export class CultivatorPlayer {
       remaining -= absorbed;
     }
     this.hp = Math.max(0, this.hp - remaining);
-    return Math.round(remaining);
+
+    // Reincarnation Dao: Six-Paths Revival once every 45s!
+    if (this.hp <= 0 && this.daoId === 'reincarnation' && this.reincarnationCooldown <= 0) {
+      this.reincarnationCooldown = 45;
+      this.hp = Math.round(this.maxHp * 0.65);
+      this.iframeTimer = 1.6;
+      if (vfx) {
+        vfx.addShake(0.5);
+        vfx.spawnShockRing(this.position.clone().add(new THREE.Vector3(0, 1.0, 0)), 0xf5cc62, 1.0, 11.0, 0.6);
+        vfx.spawnBurst(this.position.clone().add(new THREE.Vector3(0, 1.5, 0)), 0xffe2a3, 28, 11, 1.3, 0);
+      }
+      return { dealt: Math.round(remaining), reincarnated: true };
+    }
+
+    return { dealt: Math.round(remaining) };
   }
 
   public addCultivation(amount: number): void {
-    const cap = this.stage.qiRequired;
-    this.cultivation = Math.min(cap, this.cultivation + amount);
+    this.cultivation = Math.min(this.stage.qiRequired, this.cultivation + amount);
   }
 
   public completeBreakthrough(): CultivationStage {
@@ -436,12 +539,20 @@ export class CultivatorPlayer {
     return this._move;
   }
 
-  public update(dt: number, elapsed: number, input: PlayerInput, qiMultiplier: number): void {
+  public update(dt: number, elapsed: number, input: PlayerInput, qiMultiplier: number, vfx: VfxSystem): void {
     if (this.dodgeCooldown > 0) this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
+    if (this.boostCooldown > 0) this.boostCooldown = Math.max(0, this.boostCooldown - dt);
+    if (this.boostTimer > 0) {
+      this.boostTimer = Math.max(0, this.boostTimer - dt);
+      this.isBoosting = this.boostTimer > 0;
+    } else {
+      this.isBoosting = false;
+    }
     if (this.iframeTimer > 0) this.iframeTimer = Math.max(0, this.iframeTimer - dt);
     if (this.swingAnimTimer > 0) this.swingAnimTimer = Math.max(0, this.swingAnimTimer - dt);
     if (this.atkBuffTimer > 0) this.atkBuffTimer = Math.max(0, this.atkBuffTimer - dt);
     if (this.tribResistTimer > 0) this.tribResistTimer = Math.max(0, this.tribResistTimer - dt);
+    if (this.reincarnationCooldown > 0) this.reincarnationCooldown = Math.max(0, this.reincarnationCooldown - dt);
 
     if (this.shieldTimer > 0) {
       this.shieldTimer -= dt;
@@ -452,9 +563,9 @@ export class CultivatorPlayer {
       this.shieldSphere.rotation.y = elapsed * 1.4;
     }
 
-    // Jade Lotus Dao passive vitality regeneration
-    if (this.daoId === 'lotus' && this.hp > 0 && this.hp < this.maxHp) {
-      this.hp = Math.min(this.maxHp, this.hp + dt * (this.maxHp * 0.015));
+    // Life & Death Dao passive regeneration
+    if (this.daoId === 'life' && this.hp > 0 && this.hp < this.maxHp) {
+      this.hp = Math.min(this.maxHp, this.hp + dt * (this.maxHp * 0.018));
     }
 
     const moveDir = this.computeMoveVector(input);
@@ -467,32 +578,74 @@ export class CultivatorPlayer {
       this.qi = Math.min(this.maxQi, this.qi + dt * 18 * medMult);
       this.hp = Math.min(this.maxHp, this.hp + dt * 10 * medMult);
       this.addCultivation(dt * 11 * medMult);
+      this.trailAccum += dt;
+      if (this.trailAccum > 0.08) {
+        this.trailAccum = 0;
+        vfx.spawnInwardQi(this.position, this.dao.accentColor);
+      }
     } else if (this.isFlying) {
-      this.qi = Math.max(0, this.qi - dt * 1.45);
-      if (this.qi <= 0.5) this.isFlying = false;
+      this.qi = Math.max(0, this.qi - dt * (this.isBoosting ? 2.4 : 1.1));
+      if (this.qi <= 0.5) {
+        this.isFlying = false;
+        this.isBoosting = false;
+      }
     } else {
-      this.qi = Math.min(this.maxQi, this.qi + dt * 5.8 * qiMultiplier);
+      this.qi = Math.min(this.maxQi, this.qi + dt * 6.0 * qiMultiplier);
     }
 
+    // Locomotion & Flight 2.0 Physics
     if (this.dodgeTimer > 0) {
       this.dodgeTimer -= dt;
-      this.position.addScaledVector(this.dodgeDir, 29 * dt);
+      this.position.addScaledVector(this.dodgeDir, 30 * dt);
     } else if (this.isFlying) {
-      const flySpeed = this.effectiveFlightSpeed * (input.dodge ? 1.38 : 1.0);
-      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * flySpeed, dt * 6);
-      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * flySpeed, dt * 6);
+      const boostMult = this.isBoosting ? 1.85 : 1.0;
+      const flySpeed = this.effectiveFlightSpeed * boostMult;
+      const steerDir = moveDir.lengthSq() > 0.01 ? moveDir : this.isBoosting ? this.getForwardVector(this._fwd) : moveDir;
 
+      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, steerDir.x * flySpeed, dt * 5.2);
+      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, steerDir.z * flySpeed, dt * 5.2);
+
+      // Pitch-aligned 3D flight when moving forward + Space ascend / dive
       let targetVy = 0;
-      if (input.jump) targetVy = 13.5;
-      else if (input.dodge && moveDir.lengthSq() < 0.01) targetVy = -12.5;
-      this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, targetVy, dt * 6);
-
+      if (input.jump) {
+        targetVy = 15.5;
+      } else if (steerDir.lengthSq() > 0.02) {
+        // Look up (small pitch) -> gently climb; look down (high pitch) -> glide downward
+        const pitchDelta = 0.28 - this.cameraPitch;
+        targetVy = THREE.MathUtils.clamp(pitchDelta * flySpeed * 1.15, -14, 15);
+      }
+      this.velocity.y = THREE.MathUtils.lerp(this.velocity.y, targetVy, dt * 5.0);
       this.position.addScaledVector(this.velocity, dt);
-      if (moveDir.lengthSq() > 0.01) {
-        this.facingYaw = lerpAngle(this.facingYaw, Math.atan2(moveDir.x, moveDir.z), dt * 10);
+
+      if (steerDir.lengthSq() > 0.01) {
+        const targetYaw = Math.atan2(steerDir.x, steerDir.z);
+        const yawDiff = normalizeAngle(targetYaw - this.facingYaw);
+        this.facingYaw = lerpAngle(this.facingYaw, targetYaw, dt * 8.5);
+        // Smooth banking roll into turns & pitch with climb/dive
+        this.flightRoll = THREE.MathUtils.lerp(this.flightRoll, THREE.MathUtils.clamp(-yawDiff * 0.9, -0.52, 0.52), dt * 7);
+        this.flightPitch = THREE.MathUtils.lerp(this.flightPitch, THREE.MathUtils.clamp(-this.velocity.y * 0.024, -0.35, 0.38), dt * 6);
+      } else {
+        this.flightRoll = THREE.MathUtils.lerp(this.flightRoll, 0, dt * 6);
+        this.flightPitch = THREE.MathUtils.lerp(this.flightPitch, 0, dt * 6);
+      }
+
+      // Emit streaming Qi sparks from the flying sword
+      this.trailAccum += dt;
+      const emitInterval = this.isBoosting ? 0.02 : 0.055;
+      if (this.trailAccum >= emitInterval) {
+        this.trailAccum = 0;
+        vfx.spawnTrailSpark(
+          this.position.clone().add(new THREE.Vector3(0, 0.35, 0)),
+          this.velocity,
+          this.isBoosting ? 0xfff0b3 : this.dao.accentColor,
+          this.isBoosting ? 1.15 : 0.78
+        );
       }
     } else if (!this.isMeditating) {
-      const walkSpeed = 11.8;
+      this.flightRoll = THREE.MathUtils.lerp(this.flightRoll, 0, dt * 8);
+      this.flightPitch = THREE.MathUtils.lerp(this.flightPitch, 0, dt * 8);
+
+      const walkSpeed = 12.0;
       this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveDir.x * walkSpeed, dt * 10);
       this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveDir.z * walkSpeed, dt * 10);
       this.velocity.y -= 28 * dt;
@@ -520,7 +673,7 @@ export class CultivatorPlayer {
     }
 
     const groundY = getTerrainHeight(this.position.x, this.position.z, this.inSecretRealm);
-    const minY = this.isFlying ? groundY + 1.1 : groundY;
+    const minY = this.isFlying ? groundY + 1.2 : groundY;
     if (this.position.y <= minY) {
       this.position.y = minY;
       this.velocity.y = Math.max(0, this.velocity.y);
@@ -532,34 +685,39 @@ export class CultivatorPlayer {
       this.grounded = false;
     }
 
-    const maxY = this.inSecretRealm ? SECRET_REALM_CENTER.y + 42 : 82;
+    const maxY = this.inSecretRealm ? SECRET_REALM_CENTER.y + 44 : 92;
     if (this.position.y > maxY) {
       this.position.y = maxY;
       this.velocity.y = Math.min(0, this.velocity.y);
     }
 
     this.group.position.copy(this.position);
-    this.group.rotation.y = this.facingYaw;
+    this.group.rotation.set(this.flightPitch, this.facingYaw, this.flightRoll, 'YXZ');
+
+    // Dao Halo gentle spin
+    this.daoHalo.rotation.z = elapsed * 1.2;
+    this.daoHalo.scale.setScalar(0.95 + Math.sin(elapsed * 3) * 0.06);
 
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     if (this.isMeditating) {
       this.bodyGroup.position.y = 0.28 + Math.sin(elapsed * 2.5) * 0.12;
       this.bodyGroup.rotation.x = 0;
     } else if (this.isFlying) {
-      this.bodyGroup.position.y = 0.35 + Math.sin(elapsed * 3.5) * 0.08;
-      this.bodyGroup.rotation.x = Math.min(0.24, horizSpeed * 0.01);
+      this.bodyGroup.position.y = 0.36 + Math.sin(elapsed * 3.5) * 0.07;
+      this.bodyGroup.rotation.x = Math.min(0.28, horizSpeed * 0.009);
     } else {
       this.bodyGroup.position.y = this.grounded && horizSpeed > 1 ? Math.abs(Math.sin(elapsed * 11)) * 0.1 : 0;
       this.bodyGroup.rotation.x = 0;
     }
 
-    this.ribbonMesh.rotation.x = 0.25 + Math.min(0.75, horizSpeed * 0.04) + Math.sin(elapsed * 8) * 0.08;
+    this.ribbonMesh.rotation.x = 0.25 + Math.min(0.85, horizSpeed * 0.038) + Math.sin(elapsed * 8) * 0.08;
 
     this.flightTrail.visible = this.isFlying;
     if (this.isFlying) {
+      this.flightTrail.scale.set(this.isBoosting ? 1.45 : 1.0, this.isBoosting ? 1.7 : 1.0, 1.0);
       this.swordGroup.position.set(0, 0.16, 0.35);
       this.swordGroup.rotation.set(Math.PI / 2, 0, 0);
-      this.swordGroup.scale.setScalar(1.35);
+      this.swordGroup.scale.setScalar(1.38);
     } else if (this.swingAnimTimer > 0) {
       const t = 1 - this.swingAnimTimer / 0.32;
       const sweep = (this.swingComboStep % 2 === 0 ? 1 : -1) * (-1.3 + t * 2.6);
@@ -588,7 +746,14 @@ export class CultivatorPlayer {
     }
   }
 
-  public updateCamera(camera: THREE.PerspectiveCamera, dt: number): void {
+  public updateCamera(camera: THREE.PerspectiveCamera, dt: number, shakeIntensity = 0): void {
+    // Dynamic FOV widening during Sonic Sword Boost
+    const targetFov = this.isBoosting ? 69 : this.isFlying ? 62 : 58;
+    if (Math.abs(camera.fov - targetFov) > 0.1) {
+      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, dt * 6);
+      camera.updateProjectionMatrix();
+    }
+
     this._camTarget.set(this.position.x, this.position.y + 1.85, this.position.z);
 
     const horizDist = Math.cos(this.cameraPitch) * this.cameraDistance;
@@ -604,12 +769,20 @@ export class CultivatorPlayer {
     if (this._camDesired.y < camGround) this._camDesired.y = camGround;
 
     camera.position.lerp(this._camDesired, Math.min(1, dt * 14));
+    if (shakeIntensity > 0.01) {
+      camera.position.x += (Math.random() - 0.5) * shakeIntensity;
+      camera.position.y += (Math.random() - 0.5) * shakeIntensity;
+    }
     camera.lookAt(this._camTarget);
   }
 }
 
+function normalizeAngle(a: number): number {
+  let r = ((a + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (r < -Math.PI) r += Math.PI * 2;
+  return r;
+}
+
 function lerpAngle(a: number, b: number, t: number): number {
-  let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
-  if (diff < -Math.PI) diff += Math.PI * 2;
-  return a + diff * Math.min(1, t);
+  return a + normalizeAngle(b - a) * Math.min(1, t);
 }

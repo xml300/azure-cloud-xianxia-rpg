@@ -155,9 +155,13 @@ export class TribulationSystem {
         );
         const baseDmg = Math.round(player.maxHp * 0.34);
         if (dist < 4.5) {
-          const dealt = player.takeDamage(baseDmg, true);
-          if (dealt > 0) {
-            this.onHurtText(player.position.clone().add(new THREE.Vector3(0, 2.5, 0)), `-${dealt}`, 'hurt');
+          const res = player.takeDamage(baseDmg, true);
+          if (res.illusion) {
+            this.onHurtText(player.position.clone().add(new THREE.Vector3(0, 2.5, 0)), 'Illusion!', 'qi');
+          } else if (res.reincarnated) {
+            this.onHurtText(player.position.clone().add(new THREE.Vector3(0, 2.5, 0)), 'Reincarnated!', 'qi');
+          } else if (res.dealt > 0) {
+            this.onHurtText(player.position.clone().add(new THREE.Vector3(0, 2.5, 0)), `-${res.dealt}`, 'hurt');
           } else {
             this.onHurtText(player.position.clone().add(new THREE.Vector3(0, 2.5, 0)), 'Dodged!', 'qi');
           }

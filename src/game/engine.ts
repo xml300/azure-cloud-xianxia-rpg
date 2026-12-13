@@ -22,6 +22,7 @@ import {
 import { CultivatorPlayer, PlayerInput } from './player';
 import { CombatSystem } from './combat';
 import { TribulationSystem } from './tribulation';
+import { VfxSystem } from './vfx';
 import { GameUI } from './ui';
 
 const SAVE_KEY = 'azure_cloud_xianxia_save_v2';
@@ -35,6 +36,7 @@ export class GameEngine {
   private fog: THREE.FogExp2;
 
   private sound: SoundEngine;
+  private vfx: VfxSystem;
   private world: XianxiaWorld;
   private player: CultivatorPlayer;
   private combat: CombatSystem;
@@ -113,11 +115,12 @@ export class GameEngine {
     this.scene.add(this.sunLight);
 
     this.sound = new SoundEngine();
+    this.vfx = new VfxSystem(this.scene);
     this.world = new XianxiaWorld(this.scene);
     this.player = new CultivatorPlayer(this.scene);
     this.loadSavedProgress();
 
-    this.combat = new CombatSystem(this.scene, this.sound, {
+    this.combat = new CombatSystem(this.scene, this.sound, this.vfx, {
       onFloatingText: (pos, text, kind) => this.ui.spawnFloatingText(pos, this.camera, text, kind),
       onLog: (msg, tone) => this.ui.log(msg, tone),
       onEnemyDefeated: (enemy) => {
@@ -330,9 +333,10 @@ export class GameEngine {
 
     // Face Buttons (with LB skill-chord modifier)
     if (justPressed(0)) {
-      this.player.triggerJump();
+      if (lbHeld) this.triggerSkillByName('dao_art');
+      else this.player.triggerJump();
     }
-    this.input.jump = pressed(0);
+    this.input.jump = pressed(0) && !lbHeld;
 
     if (justPressed(1)) {
       if (lbHeld) this.triggerSkillByName('domain');
@@ -465,7 +469,7 @@ export class GameEngine {
           this.input.jump = true;
           break;
         case 'ShiftLeft': case 'ShiftRight':
-          if (!this.input.dodge && !this.player.isFlying) {
+          if (!this.input.dodge) {
             this.triggerSkillByName('dodge');
           }
           this.input.dodge = true;
@@ -481,6 +485,7 @@ export class GameEngine {
         case 'Digit4': this.triggerSkillByName('thunder'); break;
         case 'Digit5': this.triggerSkillByName('phoenix'); break;
         case 'Digit6': this.triggerSkillByName('domain'); break;
+        case 'Digit7': this.triggerSkillByName('dao_art'); break;
       }
     });
 
@@ -502,8 +507,8 @@ export class GameEngine {
       case 'basic': this.combat.performBasicAttack(this.player); break;
       case 'jump': this.player.triggerJump(); break;
       case 'dodge':
-        if (this.player.triggerDodge(this.input)) {
-          this.sound.playSwordSwing(1);
+        if (this.player.triggerDodge(this.input, this.vfx)) {
+          this.sound.playSwordSwing(this.player.isFlying ? 2 : 1);
         }
         break;
       case 'slash': this.combat.castSwordQiSlash(this.player); break;
@@ -512,13 +517,14 @@ export class GameEngine {
       case 'thunder': this.combat.castThunderPalm(this.player); break;
       case 'phoenix': this.combat.castPhoenixWave(this.player); break;
       case 'domain': this.combat.castSwordDomain(this.player); break;
+      case 'dao_art': this.combat.castDaoSignature(this.player); break;
       case 'flight': {
         const now = performance.now();
         if (now - this.lastFlightToggle < 280) break;
         this.lastFlightToggle = now;
-        const active = this.player.toggleFlight();
+        const active = this.player.toggleFlight(this.vfx);
         this.sound.playChime(active ? 4 : 1);
-        this.ui.log(active ? 'Mounted Spirit Sword.' : 'Dismounted Spirit Sword.');
+        this.ui.log(active ? 'Mounted Spirit Sword! Shift/B for Sonic Boost.' : 'Dismounted Spirit Sword.');
         break;
       }
       case 'meditate': {
@@ -553,7 +559,7 @@ export class GameEngine {
     const count = this.player.inventory[herbId] ?? 0;
     if (count <= 0) return;
     const def = HERB_DEFS[herbId];
-    const potency = this.player.daoId === 'lotus' ? 1.3 : 1.0;
+    const potency = this.player.daoId === 'life' ? 1.3 : 1.0;
 
     this.player.inventory[herbId] = count - 1;
     const hpGain = Math.round(def.hpRestore * potency);
@@ -754,17 +760,18 @@ export class GameEngine {
     const qiMultiplier = inSectArray ? 3.0 : BIOMES[biomeId].qiMultiplier;
 
     if (!this.ui.isModalOpen()) {
-      this.player.update(dt, this.elapsed, this.input, qiMultiplier);
+      this.player.update(dt, this.elapsed, this.input, qiMultiplier, this.vfx);
     }
     this.combat.update(dt, this.elapsed, this.player, this.camera);
     this.tribulation.update(dt, this.elapsed, this.player);
+    this.vfx.update(dt);
 
     if (this.player.hp <= 0 && !this.tribulation.active) {
       this.ui.log('Vitality depleted — returning to Jade Mist Peak.', 'warn');
       this.respawnAtSect();
     }
 
-    this.player.updateCamera(this.camera, dt);
+    this.player.updateCamera(this.camera, dt, this.vfx.shakeIntensity);
 
     this._targetSky.setHex(this.tribulation.active ? 0x1c2836 : BIOMES[biomeId].skyColor);
     this._targetFog.setHex(this.tribulation.active ? 0x263547 : BIOMES[biomeId].fogColor);
